@@ -1,7 +1,13 @@
 package main
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
+	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -40,7 +46,7 @@ var permanentBanExpiry = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
 // SERVER START
 // ─────────────────────────────────────────────
 
-func startSecureDashboard(port string) {
+func startSecureDashboard(port string) (*http.Server, error) {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/", serveDashboard)
@@ -74,6 +80,7 @@ func startSecureDashboard(port string) {
 	mux.HandleFunc("/api/license-info", apiLicenseInfo)
 	mux.HandleFunc("/api/security", apiSecurity)
 	mux.HandleFunc("/api/events.csv", apiEventsCSV)
+	mux.HandleFunc("/api/session", apiSession)
 	mux.HandleFunc("/ws", wsHandler)
 
 	bindIP := config.BindIP
@@ -82,10 +89,22 @@ func startSecureDashboard(port string) {
 	}
 	addr := net.JoinHostPort(bindIP, port)
 
-	err := http.ListenAndServeTLS(addr, config.Security.CertFile, config.Security.KeyFile, mux)
-	if err != nil && err != http.ErrServerClosed {
-		log.Fatalf("[DASHBOARD] Failed: %v", err)
+	cert, err := tls.LoadX509KeyPair(config.Security.CertFile, config.Security.KeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load dashboard TLS certificate: %w", err)
 	}
+	tlsConfig := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	listener, err := tls.Listen("tcp", addr, tlsConfig)
+	if err != nil {
+		return nil, fmt.Errorf("listen on dashboard address %s: %w", addr, err)
+	}
+	srv := &http.Server{Addr: addr, Handler: mux, TLSConfig: tlsConfig, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	go func() {
+		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("[DASHBOARD] Failed: %v", err)
+		}
+	}()
+	return srv, nil
 }
 
 // ─────────────────────────────────────────────
@@ -102,8 +121,8 @@ func serveDashboard(w http.ResponseWriter, r *http.Request) {
 // ─────────────────────────────────────────────
 
 func wsHandler(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get("token")
-	if subtle.ConstantTimeCompare([]byte(token), []byte(config.AdminToken)) != 1 {
+	cookie, err := r.Cookie("hm_ws_session")
+	if err != nil || !validWSSession(cookie.Value) || !sameOriginHTTPS(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -112,6 +131,8 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	_ = conn.SetReadDeadline(time.Time{})
+	_ = conn.SetWriteDeadline(time.Time{})
 
 	clientsMu.Lock()
 	clients[conn] = &sync.Mutex{}
@@ -132,6 +153,59 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+}
+
+func apiSession(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !sameOriginHTTPS(r) || config.AdminToken == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Honey-Token")), []byte(config.AdminToken)) != 1 {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		http.Error(w, "session unavailable", http.StatusInternalServerError)
+		return
+	}
+	expires := time.Now().Add(15 * time.Minute).Unix()
+	payload := fmt.Sprintf("%d.%s", expires, hex.EncodeToString(nonce))
+	mac := hmac.New(sha256.New, []byte(config.AdminToken))
+	_, _ = mac.Write([]byte(payload))
+	value := payload + "." + hex.EncodeToString(mac.Sum(nil))
+	http.SetCookie(w, &http.Cookie{Name: "hm_ws_session", Value: value, Path: "/ws", MaxAge: 900, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func validWSSession(value string) bool {
+	parts := strings.Split(value, ".")
+	if len(parts) != 3 || config.AdminToken == "" {
+		return false
+	}
+	expires, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || expires <= time.Now().Unix() || expires > time.Now().Add(15*time.Minute).Unix() {
+		return false
+	}
+	if nonce, err := hex.DecodeString(parts[1]); err != nil || len(nonce) != 16 {
+		return false
+	}
+	got, err := hex.DecodeString(parts[2])
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(config.AdminToken))
+	_, _ = mac.Write([]byte(parts[0] + "." + parts[1]))
+	return hmac.Equal(got, mac.Sum(nil))
+}
+
+func sameOriginHTTPS(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	return err == nil && u.Scheme == "https" && u.Host == r.Host && u.User == nil
 }
 
 // ─────────────────────────────────────────────
@@ -209,8 +283,8 @@ func apiEventsCSV(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/csv")
 	w.Header().Set("Content-Disposition", "attachment; filename=\"honeymesh_events.csv\"")
-	// header (readable, operator-focused)
-	_, _ = w.Write([]byte("DATE,TIME,ACTION,SRC_IP,DST_IP,DST_PORT,SERVICE,NODE,INTERFACE,JA4,JA3,BAN_SOURCE,DETAILS,PAYLOAD\n"))
+	csvOut := csv.NewWriter(w)
+	_ = csvOut.Write([]string{"DATE", "TIME", "ACTION", "SRC_IP", "DST_IP", "DST_PORT", "SERVICE", "NODE", "INTERFACE", "JA4", "JA3", "BAN_SOURCE", "DETAILS", "PAYLOAD"})
 	for _, e := range filtered {
 		action := e.Type
 		details := ""
@@ -254,10 +328,17 @@ func apiEventsCSV(w http.ResponseWriter, r *http.Request) {
 			payloadOut = ""
 		}
 		banSource := banSourceForIP(e.Attacker)
-		line := fmt.Sprintf("%q,%q,%q,%q,%q,%q,%q,%q,%q,%q,%q,%q,%q,%q\n",
-			dateStr, timeStr, action, e.Attacker, e.TargetIP, e.Target, e.Service, e.Node, e.Interface, e.JA4, e.JA3, banSource, details, payloadOut)
-		_, _ = w.Write([]byte(line))
+		_ = csvOut.Write([]string{csvSafeCell(dateStr), csvSafeCell(timeStr), csvSafeCell(action), csvSafeCell(e.Attacker), csvSafeCell(e.TargetIP), csvSafeCell(e.Target), csvSafeCell(e.Service), csvSafeCell(e.Node), csvSafeCell(e.Interface), csvSafeCell(e.JA4), csvSafeCell(e.JA3), csvSafeCell(banSource), csvSafeCell(details), csvSafeCell(payloadOut)})
 	}
+	csvOut.Flush()
+}
+
+func csvSafeCell(value string) string {
+	trimmed := strings.TrimLeft(value, " \t\r\n")
+	if trimmed != "" && strings.ContainsRune("=+-@", rune(trimmed[0])) {
+		return "\t" + value
+	}
+	return value
 }
 
 func apiBans(w http.ResponseWriter, r *http.Request) {
@@ -449,9 +530,19 @@ func apiIfaceToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if m.Enable {
-		applyInterfaceMode(m.Name, IfaceEnforce)
+		if err := applyInterfaceMode(m.Name, IfaceEnforce); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 	} else {
-		applyInterfaceMode(m.Name, IfaceOff)
+		if err := applyInterfaceMode(m.Name, IfaceOff); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	if err := persistInterfaceSelection(m.Name, m.Enable); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
 	broadcastIfaces()
 	writeJSON(w, map[string]string{"mode": string(GetIfaceMode(m.Name))})
@@ -1234,6 +1325,10 @@ func apiSecurity(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "scan_window_s must be 10-600", http.StatusBadRequest)
 			return
 		}
+		if req.TrustedMeshNetworkEnabled && !config.TrustedMeshNetworkEnabled {
+			http.Error(w, "configure mesh TLS and enable trusted mesh in the config file, then restart", http.StatusConflict)
+			return
+		}
 		normalized, err := normalizeTrustedCIDRs(req.TrustedPeers)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1266,6 +1361,7 @@ func apiSecurity(w http.ResponseWriter, r *http.Request) {
 		}
 		refreshTrustedCIDRs(config.Security.TrustedPeers)
 		refreshWhitelistCIDRs(config.Security.Whitelist)
+		syncWhitelist()
 		saveConfig()
 		writeJSON(w, securitySettings{
 			ScanPorts:                    config.Security.ScanPorts,
@@ -1721,6 +1817,9 @@ var dashboardHTML = `
             --warning-bg: rgba(230, 57, 70, 0.15);
             --warning-border: var(--red);
         }
+        .network-row { display:flex; justify-content:space-between; gap:10px; align-items:center; padding:8px 10px; border:1px solid var(--border); border-radius:8px; background:rgba(255,255,255,0.02); margin-bottom:6px; }
+        .network-row > div:first-child { min-width:0; word-break:break-all; font-family:ui-monospace,monospace; font-size:0.74rem; }
+        .network-row > div:last-child { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
         body {
             margin: 0;
             background: var(--bg);
@@ -2594,6 +2693,20 @@ var dashboardHTML = `
             }
         }
 
+        function renderInviteOutput(output, data) {
+            output.replaceChildren();
+            [['Peer', data.peer || '-'], ['Token', data.token || '-'], ['Expires', data.expires_at || '-'], ['CLI', data.join_cmd || '-']].forEach(([label, value]) => {
+                const row = document.createElement('div');
+                const strong = document.createElement('strong');
+                strong.textContent = label + ': ';
+                row.appendChild(strong);
+                const code = document.createElement('code');
+                code.textContent = String(value);
+                row.appendChild(code);
+                output.appendChild(row);
+            });
+        }
+
         async function createTrustedMeshInvite() {
             const ttlEl = document.getElementById('trusted-mesh-ttl');
             const output = document.getElementById('trusted-mesh-invite-output');
@@ -2607,13 +2720,7 @@ var dashboardHTML = `
                 if (output) output.textContent = "Failed to generate temporary token.";
                 return;
             }
-            if (output) {
-                output.innerHTML =
-                    "<div><strong>Peer:</strong> <code>" + (res.peer || "-") + "</code></div>" +
-                    "<div style='margin-top:6px;'><strong>Token:</strong> <code>" + res.token + "</code></div>" +
-                    "<div style='margin-top:6px;'><strong>Expires:</strong> " + res.expires_at + "</div>" +
-                    "<div style='margin-top:6px;'><strong>CLI:</strong><br><code style='word-break:break-all;'>" + res.join_cmd + "</code></div>";
-            }
+            if (output) renderInviteOutput(output, res);
             const peerField = document.getElementById('trusted-mesh-peer');
             const tokenField = document.getElementById('trusted-mesh-token');
             if (peerField && res.peer) peerField.value = res.peer;
@@ -2845,27 +2952,36 @@ var dashboardHTML = `
         function renderExchangeKnownClusters(clusters) {
             const box = document.getElementById('exchange-known-clusters');
             if (!box) return;
+            box.replaceChildren();
             if (!clusters || !clusters.length) {
-                box.innerHTML = '<div style="font-size:0.72rem;color:#7a88a9;">No exchange cluster IDs observed yet.</div>';
+                box.textContent = 'No exchange cluster IDs observed yet.';
                 return;
             }
-            box.innerHTML = clusters.map(cluster => {
-                const badge = cluster.trusted ? 'TRUSTED' : 'UNTRUSTED';
-                const badgeColor = cluster.trusted ? 'var(--green)' : '#d97706';
-                const lastSeen = cluster.last_seen || 'not observed yet';
-                return "<div style='display:flex;justify-content:space-between;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,0.02);'>" +
-                    "<div>" +
-                        "<div style='font-size:0.74rem;color:#e2e8f0;font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;word-break:break-all;'>" + cluster.cluster_id + "</div>" +
-                        "<div style='font-size:0.7rem;color:#7a88a9;margin-top:3px;'>Last seen: " + lastSeen + "</div>" +
-                    "</div>" +
-                    "<div style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;'>" +
-                        "<div style='font-size:0.68rem;font-weight:700;color:" + badgeColor + ";'>" + badge + "</div>" +
-                        "<button class='btn btn-accent' onclick=\"setTrustedMeshNetworkLevelFromEncoded('" + encodeURIComponent(cluster.cluster_id) + "', 1)\">L1</button>" +
-                        "<button class='btn btn-accent' onclick=\"setTrustedMeshNetworkLevelFromEncoded('" + encodeURIComponent(cluster.cluster_id) + "', 2)\">L2</button>" +
-                        "<button class='btn btn-accent' onclick=\"setTrustedMeshNetworkLevelFromEncoded('" + encodeURIComponent(cluster.cluster_id) + "', 3)\">L3</button>" +
-                    "</div>" +
-                "</div>";
-            }).join('');
+            clusters.forEach(cluster => {
+                const row = document.createElement('div');
+                row.className = 'network-row';
+                const info = document.createElement('div');
+                const id = document.createElement('div');
+                id.textContent = cluster.cluster_id || '';
+                info.appendChild(id);
+                const seen = document.createElement('div');
+                seen.textContent = 'Last seen: ' + (cluster.last_seen || 'not observed yet');
+                info.appendChild(seen);
+                row.appendChild(info);
+                const actions = document.createElement('div');
+                const badge = document.createElement('span');
+                badge.textContent = cluster.trusted ? 'TRUSTED' : 'UNTRUSTED';
+                actions.appendChild(badge);
+                [1, 2, 3].forEach(level => {
+                    const button = document.createElement('button');
+                    button.className = 'btn btn-accent';
+                    button.textContent = 'L' + level;
+                    button.addEventListener('click', () => setTrustedMeshNetworkLevelFromEncoded(encodeURIComponent(cluster.cluster_id), level));
+                    actions.appendChild(button);
+                });
+                row.appendChild(actions);
+                box.appendChild(row);
+            });
         }
 
         function setTrustedMeshNetworkLevelFromEncoded(encodedClusterID, level) {
@@ -2895,40 +3011,40 @@ var dashboardHTML = `
             const merged = new Map();
             (discoveredClusters || []).forEach(cluster => {
                 const clusterID = (cluster.cluster_id || '').trim();
-                if (!clusterID) return;
-                merged.set(clusterID, { cluster_id: clusterID, trust_level: -1, discovered: true });
+                if (clusterID) merged.set(clusterID, {cluster_id: clusterID, trust_level: -1, discovered: true});
             });
             configured.forEach(network => {
                 const clusterID = (network.cluster_id || '').trim();
-                if (!clusterID) return;
-                merged.set(clusterID, {
-                    cluster_id: clusterID,
-                    trust_level: Number(network.trust_level),
-                    discovered: merged.has(clusterID)
-                });
+                if (clusterID) merged.set(clusterID, {cluster_id: clusterID, trust_level: Number(network.trust_level), discovered: merged.has(clusterID)});
             });
+            box.replaceChildren();
             const rows = Array.from(merged.values()).sort((a, b) => a.cluster_id.localeCompare(b.cluster_id));
             if (!rows.length) {
-                box.innerHTML = '<div style="font-size:0.72rem;color:#7a88a9;">No discovered networks yet. Once exchange traffic shows other cluster IDs, you can assign L0-L3 trust here.</div>';
+                box.textContent = 'No discovered networks yet. Once exchange traffic shows other cluster IDs, you can assign L0-L3 trust here.';
                 return;
             }
-            box.innerHTML = rows.map(network => {
-                const current = configured.find(item => (item.cluster_id || '').trim() === network.cluster_id);
-                const level = current ? Number(current.trust_level) : -1;
-                return "<div style='display:flex;justify-content:space-between;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,0.02);'>" +
-                    "<div>" +
-                        "<div style='font-size:0.74rem;color:#e2e8f0;font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;word-break:break-all;'>" + network.cluster_id + "</div>" +
-                        "<div style='font-size:0.7rem;color:#7a88a9;margin-top:3px;'>" + trustLevelLabel(level) + (network.discovered ? ' • discovered via exchange' : '') + "</div>" +
-                    "</div>" +
-                    "<div style='display:flex;gap:6px;flex-wrap:wrap;'>" +
-                        "<button class='btn btn-accent' onclick=\"setTrustedMeshNetworkLevelFromEncoded('" + encodeURIComponent(network.cluster_id) + "', 0)\">L0</button>" +
-                        "<button class='btn btn-accent' onclick=\"setTrustedMeshNetworkLevelFromEncoded('" + encodeURIComponent(network.cluster_id) + "', 1)\">L1</button>" +
-                        "<button class='btn btn-accent' onclick=\"setTrustedMeshNetworkLevelFromEncoded('" + encodeURIComponent(network.cluster_id) + "', 2)\">L2</button>" +
-                        "<button class='btn btn-accent' onclick=\"setTrustedMeshNetworkLevelFromEncoded('" + encodeURIComponent(network.cluster_id) + "', 3)\">L3</button>" +
-                        "<button class='btn btn-red' onclick=\"setTrustedMeshNetworkLevelFromEncoded('" + encodeURIComponent(network.cluster_id) + "', -1)\">REMOVE</button>" +
-                    "</div>" +
-                "</div>";
-            }).join('');
+            rows.forEach(network => {
+                const row = document.createElement('div');
+                row.className = 'network-row';
+                const info = document.createElement('div');
+                const id = document.createElement('div');
+                id.textContent = network.cluster_id;
+                info.appendChild(id);
+                const status = document.createElement('div');
+                status.textContent = trustLevelLabel(network.trust_level) + (network.discovered ? ' • discovered via exchange' : '');
+                info.appendChild(status);
+                row.appendChild(info);
+                const actions = document.createElement('div');
+                [0, 1, 2, 3, -1].forEach(level => {
+                    const button = document.createElement('button');
+                    button.className = level < 0 ? 'btn btn-red' : 'btn btn-accent';
+                    button.textContent = level < 0 ? 'REMOVE' : 'L' + level;
+                    button.addEventListener('click', () => setTrustedMeshNetworkLevelFromEncoded(encodeURIComponent(network.cluster_id), level));
+                    actions.appendChild(button);
+                });
+                row.appendChild(actions);
+                box.appendChild(row);
+            });
         }
 
         let liveTab = "events";
@@ -3004,10 +3120,15 @@ var dashboardHTML = `
                 cells[5].style.fontSize = "0.7rem";
                 cells[5].style.color = "#888";
                 const ip = e.attacker || "";
-                cells[6].innerHTML = "<button class='btn btn-red block-btn' data-ip=\"" + ip + "\">BLOCK</button>";
+                cells[6].replaceChildren();
+                const blockButton = document.createElement('button');
+                blockButton.className = 'btn btn-red block-btn';
+                blockButton.dataset.ip = ip;
+                blockButton.textContent = 'BLOCK';
+                cells[6].appendChild(blockButton);
                 frag.appendChild(tr);
             });
-            tbody.innerHTML = "";
+            tbody.replaceChildren();
             tbody.appendChild(frag);
         }
 
@@ -3094,133 +3215,160 @@ var dashboardHTML = `
         }
 
         function renderBans(bans, meta, targetSelector) {
-            let html = "";
             const list = bans || {};
             const metaList = meta || {};
             latestBans = list;
             latestBansMeta = metaList;
-            for (let ip in list) {
-                const clean = ip.replace(/\\/g, '').replace(/^\"+|\"+$/g, '');
-                if (!clean) continue;
+            const table = document.querySelector(targetSelector || '#ban-list');
+            if (!table) return;
+            table.replaceChildren();
+            Object.keys(list).forEach(ip => {
+                const clean = ip.replace(/\\/g, '').replace(/^"+|"+$/g, '');
+                if (!clean) return;
                 const metaRow = metaList[clean] || metaList[ip] || {};
-                let fp = metaRow.ja4 ? metaRow.ja4 : "-";
-                if (metaRow.ja4_label) {
-                    fp = fp + " • " + metaRow.ja4_label;
-                }
-                if (metaRow.ja3) {
-                    fp = fp + " | JA3 " + metaRow.ja3;
-                    if (metaRow.ja3_label) {
-                        fp = fp + " • " + metaRow.ja3_label;
-                    }
-                }
-                const exp = formatBanExpiry(list[ip] || list[clean] || "-");
-                html += "<tr>" +
-                    "<td>" + clean + "</td>" +
-                    "<td style='color:var(--accent)'>" + exp + "</td>" +
-                    "<td>" + fp + "</td>" +
-                    "<td>" +
-                        "<button class='btn btn-accent allow-btn' data-ip=\"" + clean + "\">ALLOW</button> " +
-                        "<button class='btn btn-green whitelist-btn' data-ip=\"" + clean + "\">WHITELIST</button> " +
-                        "<button class='btn btn-muted release-btn' data-ip=\"" + clean + "\">RELEASE</button> " +
-                        "<button class='btn btn-accent extend-btn' data-ip=\"" + clean + "\">EXTEND</button> " +
-                        "<button class='btn btn-red perm-ban-btn' data-ip=\"" + clean + "\">PERMANENT</button>" +
-                    "</td>" +
-                "</tr>";
+                let fp = metaRow.ja4 || '-';
+                if (metaRow.ja4_label) fp += ' • ' + metaRow.ja4_label;
+                if (metaRow.ja3) fp += ' | JA3 ' + metaRow.ja3;
+                if (metaRow.ja3_label) fp += ' • ' + metaRow.ja3_label;
+                const tr = document.createElement('tr');
+                [clean, formatBanExpiry(list[ip] || list[clean] || '-'), fp].forEach(value => {
+                    const td = document.createElement('td');
+                    td.textContent = String(value);
+                    tr.appendChild(td);
+                });
+                const actions = document.createElement('td');
+                [['allow-btn', 'ALLOW', 'btn-accent'], ['whitelist-btn', 'WHITELIST', 'btn-green'], ['release-btn', 'RELEASE', 'btn-muted'], ['extend-btn', 'EXTEND', 'btn-accent'], ['perm-ban-btn', 'PERMANENT', 'btn-red']].forEach(([kind, label, color]) => {
+                    const button = document.createElement('button');
+                    button.className = 'btn ' + color + ' ' + kind;
+                    button.dataset.ip = clean;
+                    button.textContent = label;
+                    actions.appendChild(button);
+                });
+                tr.appendChild(actions);
+                table.appendChild(tr);
+            });
+            if (!table.children.length) {
+                const tr = document.createElement('tr');
+                const td = document.createElement('td');
+                td.colSpan = 4;
+                td.textContent = 'No active bans';
+                tr.appendChild(td);
+                table.appendChild(tr);
             }
-            const sel = targetSelector || "#ban-list";
-            document.querySelector(sel).innerHTML = html || '<tr><td colspan="4" style="text-align:center">No active bans</td></tr>';
         }
 
         function renderTrust(rows, targetSelector) {
-            let html = "";
-            (rows || []).forEach(r => {
-                html += "<tr>" +
-                    "<td>" + (r.peer || '-') + "</td>" +
-                    "<td>" + (r.score !== undefined ? r.score.toFixed(1) : '-') + "</td>" +
-                    "<td>" + (r.level || '-') + "</td>" +
-                    "<td>" + (r.total || 0) + "</td>" +
-                    "<td>" + (r.valid || 0) + "</td>" +
-                    "<td>" + (r.invalid || 0) + "</td>" +
-                    "<td>" + (r.last_report || '-') + "</td>" +
-                    "<td>" +
-                        "<button class='btn btn-accent' onclick=\"setTrustLevel('" + (r.peer || '') + "', 0)\">L0</button> " +
-                        "<button class='btn btn-accent' onclick=\"setTrustLevel('" + (r.peer || '') + "', 1)\">L1</button> " +
-                        "<button class='btn btn-accent' onclick=\"setTrustLevel('" + (r.peer || '') + "', 2)\">L2</button> " +
-                        "<button class='btn btn-accent' onclick=\"setTrustLevel('" + (r.peer || '') + "', 3)\">L3</button> " +
-                        "<button class='btn btn-red' onclick=\"penalizeTrust('" + (r.peer || '') + "')\">PENALIZE</button>" +
-                    "</td>" +
-                "</tr>";
+            const table = document.querySelector(targetSelector || '#trust-modal-table tbody');
+            if (!table) return;
+            table.replaceChildren();
+            if (!rows || !rows.length) {
+                const cell = document.createElement('td');
+                cell.colSpan = 8;
+                cell.textContent = 'No trust data';
+                const tr = document.createElement('tr');
+                tr.appendChild(cell);
+                table.appendChild(tr);
+                return;
+            }
+            rows.forEach(r => {
+                const tr = document.createElement('tr');
+                [r.peer || '-', r.score !== undefined ? Number(r.score).toFixed(1) : '-', r.level || '-', r.total || 0, r.valid || 0, r.invalid || 0, r.last_report || '-'].forEach(value => {
+                    const td = document.createElement('td');
+                    td.textContent = String(value);
+                    tr.appendChild(td);
+                });
+                const actions = document.createElement('td');
+                [0, 1, 2, 3, -1].forEach(level => {
+                    const button = document.createElement('button');
+                    button.className = level < 0 ? 'btn btn-red' : 'btn btn-accent';
+                    button.textContent = level < 0 ? 'PENALIZE' : 'L' + level;
+                    button.addEventListener('click', () => level < 0 ? penalizeTrust(r.peer || '') : setTrustLevel(r.peer || '', level));
+                    actions.appendChild(button);
+                });
+                tr.appendChild(actions);
+                table.appendChild(tr);
             });
-            const sel = targetSelector || "#trust-modal-table tbody";
-            document.querySelector(sel).innerHTML = html || '<tr><td colspan="8" style="text-align:center">No trust data</td></tr>';
         }
 
         function renderTraps(traps) {
-            let html = "";
-            const serviceName = (port) => {
-                const map = {
-                    "21": "FTP",
-                    "22": "SSH",
-                    "23": "TELNET",
-                    "25": "SMTP",
-                    "53": "DNS",
-                    "80": "HTTP",
-                    "110": "POP3",
-                    "143": "IMAP",
-                    "443": "HTTPS",
-                    "445": "SMB",
-                    "3306": "MYSQL",
-                    "3389": "RDP",
-                    "5432": "POSTGRES",
-                    "6379": "REDIS",
-                    "8080": "HTTP-ALT",
-                    "9200": "ELASTIC"
-                };
-                return map[port] || "CUSTOM";
-            };
-            const keys = Object.keys(traps || {});
-            if (keys.length === 0) {
-                html = "<div style='text-align:center;color:#666;padding:40px;'>No traps configured</div>";
-            } else {
-                keys.sort((a, b) => Number(a) - Number(b)).forEach(port => {
-                    const t = traps[port];
-                    const status = t && t.status ? t.status.toUpperCase() : (t && t.enabled ? "ENABLED" : "DISABLED");
-                    const color = (status === "LISTENING") ? "var(--green)" : (status === "WATCHDOG" ? "var(--accent)" : "var(--red)");
-                    const hexClass = (t && t.enabled) ? "trap-hex active" : "trap-hex";
-                    const hexGlyph = (t && t.enabled) ? "⬢" : "⬡";
-                    html += "<div class='trap-item'>" +
-                        "<div class='trap-left'><span class='" + hexClass + "'>" + hexGlyph + "</span><b>:" + port + "</b> <span class='trap-proto'>(" + serviceName(port) + " / " + (t.proto || 'tcp') + ")</span></div>" +
-                        "<div class='trap-actions'>" +
-                            "<div class='trap-status' style='color:" + color + "'>" + status + "</div>" +
-                            "<button class='btn " + (t.enabled ? "btn-red" : "btn-green") + "' onclick=\"toggleTrap('" + port + "', " + (!t.enabled) + ")\">" + (t.enabled ? "DISABLE" : "ENABLE") + "</button>" +
-                            "<button class='btn " + (t.watchdog ? "btn-accent" : "") + "' " +
-                                (t.enabled ? "disabled style='opacity:0.4; cursor:not-allowed;'" : "") +
-                                " onclick=\"toggleWatchdog('" + port + "', " + (!t.watchdog) + ")\">WATCHDOG</button>" +
-                            "<button class='btn btn-accent' onclick=\"editTrapBanner('" + port + "')\">EDIT</button>" +
-                        "</div>" +
-                    "</div>";
+            const box = document.getElementById('trap-list');
+            if (!box) return;
+            box.replaceChildren();
+            const serviceNames = {'21':'FTP','22':'SSH','23':'TELNET','25':'SMTP','53':'DNS','80':'HTTP','110':'POP3','143':'IMAP','443':'HTTPS','445':'SMB','3306':'MYSQL','3389':'RDP','5432':'POSTGRES','6379':'REDIS','8080':'HTTP-ALT','9200':'ELASTIC'};
+            const keys = Object.keys(traps || {}).sort((a, b) => Number(a) - Number(b));
+            if (!keys.length) { box.textContent = 'No traps configured'; return; }
+            keys.forEach(port => {
+                const trap = traps[port] || {};
+                const row = document.createElement('div');
+                row.className = 'trap-item';
+                const left = document.createElement('div');
+                left.className = 'trap-left';
+                const glyph = document.createElement('span');
+                glyph.className = trap.enabled ? 'trap-hex active' : 'trap-hex';
+                glyph.textContent = trap.enabled ? '⬢' : '⬡';
+                left.appendChild(glyph);
+                const label = document.createElement('b');
+                label.textContent = ':' + port;
+                left.appendChild(label);
+                const proto = document.createElement('span');
+                proto.className = 'trap-proto';
+                proto.textContent = '(' + (serviceNames[port] || 'CUSTOM') + ' / ' + (trap.proto || 'tcp') + ')';
+                left.appendChild(proto);
+                row.appendChild(left);
+                const actions = document.createElement('div');
+                actions.className = 'trap-actions';
+                const status = document.createElement('div');
+                status.className = 'trap-status';
+                status.textContent = trap.status ? String(trap.status).toUpperCase() : (trap.enabled ? 'ENABLED' : 'DISABLED');
+                actions.appendChild(status);
+                [['toggleTrap', trap.enabled ? 'DISABLE' : 'ENABLE', trap.enabled ? 'btn-red' : 'btn-green'], ['toggleWatchdog', 'WATCHDOG', trap.watchdog ? 'btn-accent' : ''], ['editTrapBanner', 'EDIT', 'btn-accent']].forEach(([action, text, color]) => {
+                    const button = document.createElement('button');
+                    button.className = 'btn ' + color;
+                    button.textContent = text;
+                    if (action === 'toggleWatchdog') button.disabled = !!trap.enabled;
+                    button.addEventListener('click', () => {
+                        if (action === 'toggleTrap') toggleTrap(port, !trap.enabled);
+                        else if (action === 'toggleWatchdog') toggleWatchdog(port, !trap.watchdog);
+                        else editTrapBanner(port);
+                    });
+                    actions.appendChild(button);
                 });
-            }
-            document.getElementById('trap-list').innerHTML = html;
+                row.appendChild(actions);
+                box.appendChild(row);
+            });
         }
 
         function renderIfaces(ifaces) {
-            let html = "<div class='iface-grid'>";
-            (ifaces || []).forEach(i => {
-                const isAttached = i.mode && i.mode !== "off" && i.mode !== "unknown";
-                const btnClass = isAttached ? "btn-red" : "btn-green";
-                const btnText = isAttached ? "DETACH" : "ATTACH";
-                    html += "<div class='iface-card'>" +
-                        "<div class='iface-meta'>" +
-                            "<div class='iface-name'>" + i.name + " <button class='btn " + btnClass + "' style='margin-left:6px; padding:3px 8px; font-size:0.75rem;' onclick=\"toggleIface('" + i.name + "', " + (!isAttached) + ")\">" + btnText + "</button></div>" +
-                            "<div class='iface-state'>" + (i.ips || '-') + "</div>" +
-                            "<div class='iface-state'>state: " + (i.is_up ? "up" : "down") + "</div>" +
-                            "<div class='iface-state'>mode: " + (i.mode || "off") + "</div>" +
-                        "</div>" +
-                    "</div>";
+            const box = document.getElementById('iface-list');
+            if (!box) return;
+            box.replaceChildren();
+            const grid = document.createElement('div');
+            grid.className = 'iface-grid';
+            (ifaces || []).forEach(iface => {
+                const attached = iface.mode && iface.mode !== 'off' && iface.mode !== 'unknown';
+                const card = document.createElement('div');
+                card.className = 'iface-card';
+                const meta = document.createElement('div');
+                meta.className = 'iface-meta';
+                const name = document.createElement('div');
+                name.className = 'iface-name';
+                name.appendChild(document.createTextNode(String(iface.name || '') + ' '));
+                const button = document.createElement('button');
+                button.className = 'btn ' + (attached ? 'btn-red' : 'btn-green');
+                button.textContent = attached ? 'DETACH' : 'ATTACH';
+                button.addEventListener('click', () => toggleIface(iface.name, !attached));
+                name.appendChild(button);
+                meta.appendChild(name);
+                [iface.ips || '-', 'state: ' + (iface.is_up ? 'up' : 'down'), 'mode: ' + (iface.mode || 'off')].forEach(value => {
+                    const state = document.createElement('div');
+                    state.className = 'iface-state';
+                    state.textContent = String(value);
+                    meta.appendChild(state);
                 });
-            html += "</div>";
-            document.getElementById('iface-list').innerHTML = html;
+                card.appendChild(meta);
+                grid.appendChild(card);
+            });
+            box.appendChild(grid);
         }
 
         async function refreshTrust() {
@@ -3529,50 +3677,60 @@ var dashboardHTML = `
         }
 
         function renderPeers(peers) {
+            const box = document.getElementById('peer-list');
+            if (!box) return;
+            const status = document.getElementById('mesh-status') || document.createElement('div');
+            status.id = 'mesh-status';
+            const sharing = document.getElementById('sharing-status') || document.createElement('div');
+            sharing.id = 'sharing-status';
+            box.replaceChildren(status, sharing);
             if (!lastHealth.premium_enabled) {
-                document.getElementById('peer-list').innerHTML =
-                    '<div id="mesh-status" style="color:var(--accent); font-size:0.8rem; margin-bottom:8px;">Trusted HoneyMesh Networks are locked.</div>' +
-                    '<div id="sharing-status" style="color:#cbd5f5; font-size:0.76rem; margin-bottom:10px;">License: Community • NetTools.cloud Sharing: Off • Trusted Mesh Networks: Off • Upgrade to Pro to unlock shared defense features.</div>' +
-                    '<div style="text-align:center;color:#666;padding:40px;">Trusted mesh participation is available in Pro.</div>';
+                status.textContent = 'Trusted HoneyMesh Networks are locked.';
+                sharing.textContent = 'License: Community • NetTools.cloud Sharing: Off • Trusted Mesh Networks: Off • Upgrade to Pro to unlock shared defense features.';
+                const message = document.createElement('div');
+                message.textContent = 'Trusted mesh participation is available in Pro.';
+                box.appendChild(message);
                 return;
             }
             if (!lastHealth.trusted_mesh_network_enabled) {
-                document.getElementById('peer-list').innerHTML =
-                    '<div id="mesh-status" style="color:var(--accent); font-size:0.8rem; margin-bottom:8px;">Trusted HoneyMesh network participation is inactive.</div>' +
-                    '<div id="sharing-status" style="color:#cbd5f5; font-size:0.76rem; margin-bottom:10px;">License: Pro • NetTools.cloud Sharing: ' + (lastHealth.trusted_network_sharing_enabled ? 'Enabled' : 'Off') + ' • Trusted Mesh Networks: Off • Enable trusted mesh participation to join peer networks.</div>' +
-                    '<div style="text-align:center;color:#666;padding:40px;">Trusted mesh participation is off.</div>';
+                status.textContent = 'Trusted HoneyMesh network participation is inactive.';
+                sharing.textContent = 'License: Pro • NetTools.cloud Sharing: ' + (lastHealth.trusted_network_sharing_enabled ? 'Enabled' : 'Off') + ' • Trusted Mesh Networks: Off • Enable trusted mesh participation to join peer networks.';
+                const message = document.createElement('div');
+                message.textContent = 'Trusted mesh participation is off.';
+                box.appendChild(message);
                 return;
             }
-            let html = "";
-            (peers || []).forEach(p => {
-                let age = null;
-                if (typeof p.age_s === 'number' && p.age_s >= 0) {
-                    age = p.age_s;
-                } else if (p.last_seen) {
-                    const ts = Date.parse(p.last_seen);
-                    if (!Number.isNaN(ts)) {
-                        age = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-                    }
+            if (!peers || !peers.length) {
+                const message = document.createElement('div');
+                message.textContent = 'No peers';
+                box.appendChild(message);
+                return;
+            }
+            peers.forEach(peer => {
+                let age = typeof peer.age_s === 'number' && peer.age_s >= 0 ? peer.age_s : null;
+                if (age === null && peer.last_seen) {
+                    const ts = Date.parse(peer.last_seen);
+                    if (!Number.isNaN(ts)) age = Math.max(0, Math.floor((Date.now() - ts) / 1000));
                 }
-                let state = p.state || (p.healthy ? "online" : "offline");
-                if (age !== null) {
-                    state = age < 60 ? "online" : (age < 80 ? "warning" : "offline");
-                }
-                const color = state === "online" ? "var(--green)" : (state === "warning" ? "#c26a00" : "var(--red)");
-                const cardClass = state === "online" ? "iface-card" : (state === "warning" ? "iface-card warn" : "iface-card stale");
-                html += "<div class='" + cardClass + "'>" +
-                    "<div class='iface-meta'>" +
-                        "<div class='iface-name'>" + p.address + "</div>" +
-                        "<div class='iface-state'>last seen: " + (p.last_seen || '-') + "</div>" +
-                        "<div class='iface-state'>age: " + (age !== null && age < 9999 ? (age + "s") : "-") + "</div>" +
-                        "<div class='iface-state' style='color:" + color + "'>" + state + " • bans: " + (p.bans || 0) + "</div>" +
-                    "</div>" +
-                    "<button class='btn btn-red' onclick=\"revokePeer('" + p.address + "')\">REVOKE</button>" +
-                "</div>";
+                const state = age !== null ? (age < 60 ? 'online' : (age < 80 ? 'warning' : 'offline')) : (peer.state || (peer.healthy ? 'online' : 'offline'));
+                const card = document.createElement('div');
+                card.className = state === 'online' ? 'iface-card' : (state === 'warning' ? 'iface-card warn' : 'iface-card stale');
+                const meta = document.createElement('div');
+                meta.className = 'iface-meta';
+                [peer.address || '', 'last seen: ' + (peer.last_seen || '-'), 'age: ' + (age !== null && age < 9999 ? age + 's' : '-'), state + ' • bans: ' + (peer.bans || 0)].forEach((value, index) => {
+                    const div = document.createElement('div');
+                    div.className = index === 0 ? 'iface-name' : 'iface-state';
+                    div.textContent = String(value);
+                    meta.appendChild(div);
+                });
+                card.appendChild(meta);
+                const revoke = document.createElement('button');
+                revoke.className = 'btn btn-red';
+                revoke.textContent = 'REVOKE';
+                revoke.addEventListener('click', () => revokePeer(peer.address));
+                card.appendChild(revoke);
+                box.appendChild(card);
             });
-            const status = document.getElementById('mesh-status');
-            const sharing = document.getElementById('sharing-status');
-            document.getElementById('peer-list').innerHTML = (status ? status.outerHTML : '') + (sharing ? sharing.outerHTML : '') + (html || '<div style="text-align:center;color:#666;padding:40px;">No peers</div>');
         }
 
         async function toggleTrap(port, enabled) {
@@ -3655,13 +3813,7 @@ var dashboardHTML = `
                 return;
             }
             const payload = await res.json();
-            if (output) {
-                output.innerHTML =
-                    "<div><strong>Peer:</strong> <code>" + (payload.peer || "-") + "</code></div>" +
-                    "<div style='margin-top:6px;'><strong>Token:</strong> <code>" + payload.token + "</code></div>" +
-                    "<div style='margin-top:6px;'><strong>Expires:</strong> " + payload.expires_at + "</div>" +
-                    "<div style='margin-top:6px;'><strong>CLI:</strong><br><code style='word-break:break-all;'>" + payload.join_cmd + "</code></div>";
-            }
+            if (output) renderInviteOutput(output, payload);
             const peerField = document.getElementById('mesh-invite-peer');
             const tokenField = document.getElementById('mesh-invite-token');
             if (peerField && payload.peer) peerField.value = payload.peer;
@@ -3828,8 +3980,15 @@ var dashboardHTML = `
             return true;
         }
 
-        function connectWS() {
-            const wsUrl = "wss://" + location.host + "/ws?token=" + encodeURIComponent(TOKEN);
+        async function connectWS() {
+            try {
+                const session = await fetch('/api/session', {method: 'POST', headers: {'X-Honey-Token': TOKEN}});
+                if (!session.ok) throw new Error('session rejected');
+            } catch (e) {
+                setTimeout(connectWS, 5000);
+                return;
+            }
+            const wsUrl = "wss://" + location.host + "/ws";
             const ws = new WebSocket(wsUrl);
             ws.onmessage = (ev) => {
                 try {

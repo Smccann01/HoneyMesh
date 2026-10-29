@@ -331,7 +331,7 @@ func normalizeTrustedMeshNetworks(input []TrustedMeshNetwork) []TrustedMeshNetwo
 	seen := make(map[string]struct{}, len(input))
 	for _, raw := range input {
 		clusterID := strings.TrimSpace(raw.ClusterID)
-		if clusterID == "" {
+		if !validClusterID(clusterID) {
 			continue
 		}
 		level := raw.TrustLevel

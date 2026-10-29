@@ -2,8 +2,7 @@ package main
 
 import (
 	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -23,14 +22,16 @@ import (
 // ─────────────────────────────────────────────
 
 func loadConfig() {
-	f, err := os.Open(configFile)
+	data, err := os.ReadFile(configFile)
 	if err != nil {
 		log.Fatalf("[CONFIG] Failed to open config file '%s': %v", configFile, err)
 	}
-	defer f.Close()
-
-	if err := json.NewDecoder(f).Decode(&config); err != nil {
+	configFingerprint = fmt.Sprintf("%x", sha256.Sum256(data))
+	if err := json.Unmarshal(data, &config); err != nil {
 		log.Fatalf("[CONFIG] Failed to parse config file '%s': %v", configFile, err)
+	}
+	if err := loadRuntimeState(); err != nil {
+		log.Fatalf("[STATE] %v", err)
 	}
 
 	// ── ENV overrides ──
@@ -114,6 +115,10 @@ func loadConfig() {
 	config.Security.CACert = resolveConfigPath(config.Security.CACert)
 	config.Security.CertFile = resolveConfigPath(config.Security.CertFile)
 	config.Security.KeyFile = resolveConfigPath(config.Security.KeyFile)
+	config.Mesh.TLS.CertFile = resolveConfigPath(config.Mesh.TLS.CertFile)
+	config.Mesh.TLS.KeyFile = resolveConfigPath(config.Mesh.TLS.KeyFile)
+	config.Mesh.TLS.PeerCAFile = resolveConfigPath(config.Mesh.TLS.PeerCAFile)
+	config.Mesh.TLS.ClientCAFile = resolveConfigPath(config.Mesh.TLS.ClientCAFile)
 	config.Exchange.BaseURL = strings.TrimRight(strings.TrimSpace(config.Exchange.BaseURL), "/")
 
 	refreshWhitelistCIDRs(config.Security.Whitelist)
@@ -183,11 +188,11 @@ func issueJoinToken(ttl time.Duration) (string, time.Time, error) {
 }
 
 func generateJoinToken() {
-	tokenStr, exp, err := issueJoinToken(30 * time.Minute)
+	_, exp, err := issueJoinToken(30 * time.Minute)
 	if err != nil {
 		log.Fatalf("[MESH] Failed to generate join token: %v", err)
 	}
-	log.Printf("[MESH] Join token generated: %s (expires %s)", tokenStr, exp.Format(time.RFC3339))
+	log.Printf("[MESH] Join token generated (expires %s); read it from the protected join-token file", exp.Format(time.RFC3339))
 }
 
 // ─────────────────────────────────────────────
@@ -269,38 +274,6 @@ func performJoin(url string, token string) {
 // CONFIG SAVE
 // ─────────────────────────────────────────────
 
-func saveConfig() bool {
-	tmp := configFile + ".tmp"
-
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-	if err != nil {
-		log.Printf("[CONFIG] Failed to save config: %v", err)
-		return false
-	}
-
-	enc := json.NewEncoder(f)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(config); err != nil {
-		log.Printf("[CONFIG] Failed to encode config: %v", err)
-		f.Close()
-		return false
-	}
-	if err := f.Close(); err != nil {
-		log.Printf("[CONFIG] Failed to close config file: %v", err)
-		return false
-	}
-
-	if err := os.Chmod(tmp, 0600); err != nil {
-		log.Printf("[CONFIG] Failed to restrict config permissions: %v", err)
-		return false
-	}
-	if err := os.Rename(tmp, configFile); err != nil {
-		log.Printf("[CONFIG] Failed to replace config: %v", err)
-		return false
-	}
-	return true
-}
-
 // ─────────────────────────────────────────────
 // MESH RECONNECT LOOP
 // ─────────────────────────────────────────────
@@ -331,23 +304,9 @@ func startMeshReconnectLoop(shutdown <-chan struct{}) {
 }
 
 func meshJoinClient() (*http.Client, error) {
-	cert, err := tls.LoadX509KeyPair(config.Security.CertFile, config.Security.KeyFile)
+	_, tlsCfg, err := meshTLSConfigs(true, advertiseAddr())
 	if err != nil {
 		return nil, err
-	}
-	caCert, err := os.ReadFile(config.Security.CACert)
-	if err != nil {
-		return nil, err
-	}
-	caPool := x509.NewCertPool()
-	if !caPool.AppendCertsFromPEM(caCert) {
-		return nil, fmt.Errorf("failed to parse CA")
-	}
-	tlsCfg := &tls.Config{
-		Certificates:       []tls.Certificate{cert},
-		RootCAs:            caPool,
-		MinVersion:         tls.VersionTLS13,
-		InsecureSkipVerify: true,
 	}
 	return &http.Client{
 		Timeout: 5 * time.Second,

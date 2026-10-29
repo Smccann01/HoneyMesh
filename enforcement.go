@@ -1,7 +1,7 @@
 package main
 
 import (
-	"encoding/binary"
+	"fmt"
 	"log"
 	"net"
 
@@ -12,12 +12,14 @@ import (
 // INTERFACE MODE CONTROL (SINGLE SOURCE OF TRUTH)
 // ─────────────────────────────────────────────
 
-func applyInterfaceMode(ifName string, mode IfaceMode) {
+func applyInterfaceMode(ifName string, mode IfaceMode) error {
 	switch mode {
 
 	case IfaceOff:
 		if l, ok := xdpLinks[ifName]; ok {
-			l.Close()
+			if err := l.Close(); err != nil {
+				return fmt.Errorf("detach XDP from %s: %w", ifName, err)
+			}
 			delete(xdpLinks, ifName)
 			log.Printf("[XDP] Detached from %s", ifName)
 		}
@@ -27,13 +29,13 @@ func applyInterfaceMode(ifName string, mode IfaceMode) {
 		iface, err := net.InterfaceByName(ifName)
 		if err != nil {
 			log.Printf("[XDP] Interface not found: %s", ifName)
-			return
+			return fmt.Errorf("interface %s: %w", ifName, err)
 		}
 
 		// prevent duplicate attach
 		if _, exists := xdpLinks[ifName]; exists {
 			SetIfaceMode(ifName, mode)
-			return
+			return nil
 		}
 
 		l, err := link.AttachXDP(link.XDPOptions{
@@ -43,7 +45,7 @@ func applyInterfaceMode(ifName string, mode IfaceMode) {
 		})
 		if err != nil {
 			log.Printf("[XDP] Attach failed on %s: %v", ifName, err)
-			return
+			return fmt.Errorf("attach XDP to %s: %w", ifName, err)
 		}
 
 		xdpLinks[ifName] = l
@@ -51,6 +53,25 @@ func applyInterfaceMode(ifName string, mode IfaceMode) {
 
 		log.Printf("[XDP] Attached to %s (%s)", ifName, mode)
 	}
+	return nil
+}
+
+// persistInterfaceSelection records dashboard/TUI changes for the next start.
+func persistInterfaceSelection(ifName string, enabled bool) error {
+	selected := make([]string, 0, len(config.Ifaces)+1)
+	for _, name := range config.Ifaces {
+		if name != ifName {
+			selected = append(selected, name)
+		}
+	}
+	if enabled {
+		selected = append(selected, ifName)
+	}
+	config.Ifaces = selected
+	if !saveConfig() {
+		return fmt.Errorf("save interface selection")
+	}
+	return nil
 }
 
 // ─────────────────────────────────────────────
@@ -63,6 +84,14 @@ func detachFirewall() {
 		delete(xdpLinks, iface)
 	}
 	log.Println("[XDP] Firewall fully detached")
+}
+
+// The BPF maps compare IPv4 addresses as bytes copied directly from packets.
+// Keep the map key in network byte order on both little- and big-endian hosts.
+func ipv4BPFKey(ip net.IP) [4]byte {
+	var key [4]byte
+	copy(key[:], ip.To4())
+	return key
 }
 
 // ─────────────────────────────────────────────
@@ -80,7 +109,7 @@ func banIP(ipStr string) {
 		if bpfObjs.BanMap == nil {
 			return
 		}
-		key := binary.BigEndian.Uint32(ip4)
+		key := ipv4BPFKey(ip4)
 		if err := bpfObjs.BanMap.Put(key, uint8(1)); err != nil {
 			log.Printf("[BAN] IPv4 insert failed for %s: %v", ipStr, err)
 		}
@@ -108,7 +137,7 @@ func unbanIP(ipStr string) {
 		if bpfObjs.BanMap == nil {
 			return
 		}
-		key := binary.BigEndian.Uint32(ip4)
+		key := ipv4BPFKey(ip4)
 		_ = bpfObjs.BanMap.Delete(key)
 		return
 	}
@@ -131,7 +160,7 @@ func applyRemoteBanKernelOnly(ip string) {
 
 type lpmKey struct {
 	PrefixLen uint32
-	IP        uint32
+	IP        [4]byte
 }
 
 type lpmKey6 struct {
@@ -140,6 +169,42 @@ type lpmKey6 struct {
 }
 
 func syncWhitelist() {
+	// Reconcile both maps so a CIDR removed in the dashboard stops bypassing
+	// enforcement immediately. Collect keys before deleting while iterating.
+	if bpfObjs.WhitelistCidr == nil || bpfObjs.WhitelistCidrV6 == nil {
+		return
+	}
+	var old4 []lpmKey
+	var key4 lpmKey
+	var value uint8
+	it4 := bpfObjs.WhitelistCidr.Iterate()
+	for it4.Next(&key4, &value) {
+		old4 = append(old4, key4)
+	}
+	if err := it4.Err(); err != nil {
+		log.Printf("[WHITELIST] IPv4 map iteration failed: %v", err)
+		return
+	}
+	var old6 []lpmKey6
+	var key6 lpmKey6
+	it6 := bpfObjs.WhitelistCidrV6.Iterate()
+	for it6.Next(&key6, &value) {
+		old6 = append(old6, key6)
+	}
+	if err := it6.Err(); err != nil {
+		log.Printf("[WHITELIST] IPv6 map iteration failed: %v", err)
+		return
+	}
+	for _, key := range old4 {
+		if err := bpfObjs.WhitelistCidr.Delete(key); err != nil {
+			log.Printf("[WHITELIST] IPv4 map delete failed: %v", err)
+		}
+	}
+	for _, key := range old6 {
+		if err := bpfObjs.WhitelistCidrV6.Delete(key); err != nil {
+			log.Printf("[WHITELIST] IPv6 map delete failed: %v", err)
+		}
+	}
 	count := 0
 	count6 := 0
 
@@ -153,10 +218,7 @@ func syncWhitelist() {
 		if ip4 != nil {
 			ones, _ := ipNet.Mask.Size()
 
-			key := lpmKey{
-				PrefixLen: uint32(ones),
-				IP:        binary.BigEndian.Uint32(ip4),
-			}
+			key := lpmKey{PrefixLen: uint32(ones), IP: ipv4BPFKey(ip4)}
 
 			if err := bpfObjs.WhitelistCidr.Put(key, uint8(1)); err != nil {
 				log.Printf("[WHITELIST] Failed to insert %s: %v", cidr, err)

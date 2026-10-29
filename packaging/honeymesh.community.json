@@ -13,7 +13,7 @@
   "marketplace": { "refresh_url": "", "node_token": "" },
   "trusted_network_sharing_enabled": false,
   "trusted_mesh_network_enabled": false,
-  "mesh": { "peers": [], "trusted_networks": [] },
+  "mesh": { "peers": [], "trusted_networks": [], "tls": { "cert_file": "", "key_file": "", "peer_ca_file": "", "client_ca_file": "" } },
   "exchange": { "enabled": false, "base_url": "https://nettools.cloud" },
   "security": {
     "ca_cert": "certs/ca/ca.crt",

@@ -260,7 +260,7 @@ func normalizeClusterIDs(input []string) []string {
 	seen := make(map[string]struct{}, len(input))
 	for _, raw := range input {
 		clusterID := strings.TrimSpace(raw)
-		if clusterID == "" {
+		if !validClusterID(clusterID) {
 			continue
 		}
 		if _, ok := seen[clusterID]; ok {
@@ -291,12 +291,28 @@ func exchangeTrustedCluster(clusterID string) bool {
 
 func recordObservedExchangeCluster(clusterID string) {
 	clusterID = strings.TrimSpace(clusterID)
-	if clusterID == "" {
+	if !validClusterID(clusterID) {
 		return
 	}
 	exchangeStatusMu.Lock()
 	exchangeObservedClusters[clusterID] = time.Now().UTC()
 	exchangeStatusMu.Unlock()
+}
+
+func validClusterID(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	for i, r := range id {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			continue
+		}
+		if i > 0 && (r == '-' || r == '_' || r == '.' || r == ':') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 type exchangeClusterView struct {

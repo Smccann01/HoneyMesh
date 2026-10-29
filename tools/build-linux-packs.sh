@@ -12,6 +12,11 @@ cleanup() {
 trap cleanup EXIT
 
 cd "$ROOT_DIR"
+export GOTOOLCHAIN=go1.26.10
+if [[ "$(go version)" != go\ version\ go1.26.10\ * ]]; then
+  echo "ERROR: release build requires Go 1.26.10" >&2
+  exit 1
+fi
 
 version_line="$(rg -n 'const Version = ' main.go | head -n 1 || true)"
 if [[ -z "$version_line" ]]; then
@@ -63,6 +68,7 @@ build_one() {
   mkdir -p \
     "$stage/DEBIAN" \
     "$stage/usr/bin" \
+    "$stage/usr/lib/systemd/system" \
     "$stage/usr/share/honeymesh" \
     "$stage/usr/share/honeymesh/web" \
     "$stage/usr/share/honeymesh/licenses" \
@@ -85,8 +91,11 @@ build_one() {
   fi
 
   # Never package the operator's live config, admin token, mesh secret or TLS keys.
-  install -m 0600 "$ROOT_DIR/packaging/honeymesh.community.json" "$stage/etc/honeymesh/honeymesh.json"
+  install -m 0640 "$ROOT_DIR/packaging/honeymesh.community.json" "$stage/etc/honeymesh/honeymesh.json"
   install -m 0755 "$ROOT_DIR/packaging/init-local-certs.sh" "$stage/usr/share/honeymesh/init-local-certs.sh"
+  install -m 0755 "$ROOT_DIR/packaging/setup-service-state.sh" "$stage/usr/share/honeymesh/setup-service-state.sh"
+  install -m 0755 "$ROOT_DIR/packaging/activate-service.sh" "$stage/usr/share/honeymesh/activate-service.sh"
+  install -m 0644 "$ROOT_DIR/packaging/honeymesh.service" "$stage/usr/lib/systemd/system/honeymesh.service"
 
   cat > "$stage/DEBIAN/control" <<CONTROL
 Package: honeymesh
@@ -94,7 +103,7 @@ Version: ${VERSION}
 Section: net
 Priority: optional
 Architecture: ${debarch}
-Depends: ca-certificates, iproute2, openssl
+Depends: ca-certificates, iproute2, openssl, passwd, util-linux, procps
 Maintainer: HoneyMesh <support@network-decode.com>
 Description: HoneyMesh distributed cyber defense platform
 CONTROL
@@ -109,7 +118,7 @@ fail() {
 }
 
 KVER=$(uname -r | awk -F- '{print $1}')
-REQ="5.4.0"
+REQ="5.8.0"
 
 ver_ge() {
   [ "$(printf '%s\n' "$1" "$2" | sort -V | head -n1)" = "$2" ]
@@ -146,6 +155,9 @@ PREINST
 set -e
 if [ "$1" = configure ]; then
   /usr/share/honeymesh/init-local-certs.sh /etc/honeymesh/certs
+  /usr/share/honeymesh/setup-service-state.sh
+  runuser -u honeymesh -- /usr/bin/honeymesh -config /etc/honeymesh/honeymesh.json -state-dir /var/lib/honeymesh -migrate-state
+  /usr/share/honeymesh/activate-service.sh
 fi
 POSTINST
   chmod 0755 "$stage/DEBIAN/postinst"
@@ -173,13 +185,27 @@ if [[ "\${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-cp -a usr/ /usr/
+KVER=\$(uname -r | awk -F- '{print \$1}')
+if [[ "\$(printf '%s\n' "\$KVER" '5.8.0' | sort -V | head -n1)" != '5.8.0' ]]; then
+  echo "Kernel \$KVER is too old. Require >= 5.8.0 for CAP_BPF and CAP_PERFMON." >&2
+  exit 1
+fi
+
+if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet honeymesh.service; then
+  systemctl stop honeymesh.service
+fi
+
+cp -a usr/. /usr/
 mkdir -p /etc/honeymesh
 if [[ ! -e /etc/honeymesh/honeymesh.json ]]; then
   install -m 0600 etc/honeymesh/honeymesh.json /etc/honeymesh/honeymesh.json
 fi
 /usr/share/honeymesh/init-local-certs.sh /etc/honeymesh/certs
+cp -a var/. /var/
 mkdir -p /var/lib/honeymesh
+/usr/share/honeymesh/setup-service-state.sh
+runuser -u honeymesh -- /usr/bin/honeymesh -config /etc/honeymesh/honeymesh.json -state-dir /var/lib/honeymesh -migrate-state
+/usr/share/honeymesh/activate-service.sh
 
 echo "HoneyMesh ${VERSION_RAW} installed."
 INSTALL
@@ -208,7 +234,7 @@ fail() {
 }
 
 KVER=$(uname -r | awk -F- '{print $1}')
-REQ="5.4.0"
+REQ="5.8.0"
 
 ver_ge() {
   [ "$(printf '%s\n' "$1" "$2" | sort -V | head -n1)" = "$2" ]
@@ -246,7 +272,7 @@ Release: ${RPM_RELEASE}
 Summary: HoneyMesh distributed cyber defense platform
 License: Apache-2.0 AND (BSD-2-Clause OR GPL-2.0-only) AND CC-BY-4.0
 URL: https://network-decode.com
-Requires: ca-certificates, iproute, openssl
+Requires: ca-certificates, iproute, openssl, shadow-utils, util-linux, procps-ng
 
 %description
 HoneyMesh distributed cyber defense platform
@@ -263,14 +289,18 @@ cp -a ${stage}/etc %{buildroot}/
 cp -a ${stage}/var %{buildroot}/
 
 %pre -p /bin/sh
-${pre}
+$(cat "$pre")
 
 %post -p /bin/sh
 /usr/share/honeymesh/init-local-certs.sh /etc/honeymesh/certs
+/usr/share/honeymesh/setup-service-state.sh
+runuser -u honeymesh -- /usr/bin/honeymesh -config /etc/honeymesh/honeymesh.json -state-dir /var/lib/honeymesh -migrate-state
+/usr/share/honeymesh/activate-service.sh
 
 %files
 /usr/bin/honeymesh
 /usr/share/honeymesh
+/usr/lib/systemd/system/honeymesh.service
 %dir /etc/honeymesh
 %dir /etc/honeymesh/certs
 %config(noreplace) /etc/honeymesh/honeymesh.json

@@ -1,7 +1,7 @@
 # HoneyMesh Operator Manual
 
 Date: 2026-04-07  
-Version: v2.3.2-Iron-Hive
+Version: v2.3.6-rc1-Iron-Hive
 
 This manual covers the current HoneyMesh operator workflow for local protection, Pro licensing, HoneyMesh Exchange connectivity, trusted mesh discovery, per-network trust, temporary join tokens, and day-to-day administration.
 
@@ -25,11 +25,11 @@ Trusted mesh participation is the peer-to-peer layer. It is how approved HoneyMe
 
 Runtime requirements:
 
-- Linux kernel 5.4 or newer.
-- Root privileges to attach XDP programs and manage BPF maps.
+- Linux kernel 5.8 or newer (required for the service's `CAP_BPF` and `CAP_PERFMON` capabilities).
+- Root privileges for installation; the packaged service runs as the dedicated `honeymesh` user with bounded BPF/network capabilities.
 - HTTPS certificates for the dashboard/API if you run outside a lab.
 - OpenSSL for package installation; the installer creates a unique local CA and node certificate.
-- Go 1.21 or newer if building from source.
+- Go 1.26.10 for the release build.
 
 Installed package layout:
 
@@ -52,52 +52,52 @@ Common local files used at runtime:
 Build from source:
 
 ```bash
-cd /home/r2d2/Desktop/HM3/HM3
-go build -o honeymesh .
+cd /path/to/HoneyMesh-2.3.6-rc1
+GOTOOLCHAIN=go1.26.10 go build -o honeymesh .
 ```
 
 Run from source:
 
 ```bash
-sudo ./honeymesh -config /etc/honeymesh/honeymesh.json
+sudo systemctl start honeymesh.service
 ```
 
 Install the current Debian package:
 
 ```bash
-sudo dpkg -i /path/to/honeymesh_2.3.2-Iron-Hive_amd64.deb
+sudo dpkg -i /path/to/honeymesh_2.3.6-rc1-Iron-Hive_amd64.deb
 ```
 
-The package installs a Community configuration bound to `127.0.0.1`, with no interfaces or traps selected and sharing disabled. Before starting, edit `/etc/honeymesh/honeymesh.json` to choose the interfaces and traps you intend to protect. The configuration is private to root. The first start creates and saves a unique admin token there. The installer generates local TLS certificates per machine; for remote dashboard access or trusted mesh, configure certificates and CA trust for the actual network names and addresses. Never copy another node's private key or live configuration into an installation package.
+The package installs a Community configuration bound to `127.0.0.1`, with no interfaces or traps selected and sharing disabled. On a systemd host, a fresh install starts the service. Edit `/etc/honeymesh/honeymesh.json` to choose the interfaces and traps you intend to protect, then run `sudo systemctl restart honeymesh.service`; the service detects the operator config change and applies those selections. The configuration is root-owned and readable by the `honeymesh` service group. The first start saves a unique admin token in `/var/lib/honeymesh/runtime-state.json`. The installer generates local TLS certificates per machine; for remote dashboard access or trusted mesh, configure certificates and CA trust for the actual network names and addresses. Never copy another node's private key or live configuration into an installation package.
 
-Run the packaged binary:
+Run the packaged service:
 
 ```bash
-sudo /usr/bin/honeymesh -config /etc/honeymesh/honeymesh.json
+sudo systemctl enable --now honeymesh.service
 ```
 
 Startup banner:
 
 ```text
-🍯  Honey Mesh v2.3.2-Iron-Hive Active
+🍯  Honey Mesh v2.3.6-rc1-Iron-Hive Active
 ```
 
 Generate a temporary trusted mesh invite token:
 
 ```bash
-./honeymesh -config honeymesh.json -token
+sudo runuser -u honeymesh -- /usr/bin/honeymesh -config /etc/honeymesh/honeymesh.json -state-dir /var/lib/honeymesh -token
 ```
 
 Join another HoneyMesh network with a temporary token:
 
 ```bash
-./honeymesh -config honeymesh.json -join https://<PEER_IP>:9000/mesh/join -t <TEMP_TOKEN>
+sudo runuser -u honeymesh -- /usr/bin/honeymesh -config /etc/honeymesh/honeymesh.json -state-dir /var/lib/honeymesh -join https://<PEER_IP>:9000/mesh/join -t <TEMP_TOKEN>
 ```
 
 Manual exchange enrollment flow:
 
 ```bash
-./honeymesh -config honeymesh.json -register-exchange https://nettools.cloud -enroll-token <ENROLL_TOKEN>
+sudo runuser -u honeymesh -- /usr/bin/honeymesh -config /etc/honeymesh/honeymesh.json -state-dir /var/lib/honeymesh -register-exchange https://nettools.cloud -enroll-token <ENROLL_TOKEN>
 ```
 
 Current recommended operator flow:
@@ -597,3 +597,39 @@ Common actions:
 - `BLOCK`: manually ban from events
 - `PERMANENT`: apply long-lived ban
 - `RELEASE`: remove a ban
+
+
+## 2.3.5 trusted mesh TLS migration
+
+A 2.3.5 node that participates in a trusted mesh requires explicit TLS identity and CA trust. Each node needs its own private key and a certificate with `serverAuth` and `clientAuth` extended key usages. The certificate SAN must match the IP or DNS name that the node advertises to peers. The installer-generated localhost certificate is only for a standalone local installation.
+
+Set `mesh.tls` in `/etc/honeymesh/honeymesh.json` before enabling `trusted_mesh_network_enabled` or running `-join`:
+
+```json
+"mesh": {
+  "peers": [],
+  "trusted_networks": [],
+  "tls": {
+    "cert_file": "certs/mesh/node.crt",
+    "key_file": "certs/mesh/node.key",
+    "peer_ca_file": "certs/mesh/peer-ca-bundle.crt",
+    "client_ca_file": "certs/mesh/client-ca-bundle.crt"
+  }
+}
+```
+
+Paths are relative to the config file directory. `peer_ca_file` verifies outbound peer servers; `client_ca_file` verifies inbound client certificates. A common organizational CA can appear in both bundles, while every node still has a unique key. Keep private keys on their own nodes. The join token authorizes enrollment but does not replace TLS server authentication. When `-token` generates an invite, read it from `/var/lib/honeymesh/join.token` on a packaged installation; startup logs contain only its expiry.
+
+Before upgrading an existing mesh, provision matching SAN certificates and distribute the trust bundles to all nodes. Include both old and new trusted CAs during a CA rotation, restart and verify peer connections, then remove the old CA after every peer uses the new certificate. Coordinate restarts because a 2.3.5 node rejects peers whose certificate chain is not in its configured bundle. Enabling trusted mesh through the dashboard requires a restart after editing the config file.
+
+The dashboard WebSocket uses a 15-minute HTTPS session cookie. Operators still enter the admin token in the dashboard, but the browser does not place that token in the WebSocket URL. The CSV export prefixes spreadsheet formula cells with a tab.
+
+## 2.3.6 system service migration
+
+Packages now install `honeymesh.service`, a static `honeymesh` system account, and a private `/var/lib/honeymesh` state directory. On a systemd host, the installer enables and starts one service after migration unless it detects a manually started HoneyMesh process. Stop that manual process, then run `sudo systemctl enable --now honeymesh.service` to hand over. Use `systemctl status honeymesh.service` and `journalctl -u honeymesh.service` to inspect startup.
+
+The service runs with `User=honeymesh`, bounded BPF/network capabilities, and `NoNewPrivileges=yes`. It is independent of human logins. The dashboard remains protected by the admin token; local OS accounts do not automatically gain access. The root-owned config and node TLS key are readable by the `honeymesh` group but not writable by the service. New admin tokens and dashboard-edited settings are stored in `/var/lib/honeymesh/runtime-state.json` (mode `0600`), while `/etc/honeymesh/honeymesh.json` remains operator-managed. The runtime state retains generated credentials and dashboard settings across restart; when the operator config changes, its interface, trap, and security selections take precedence. Edit the runtime state only through the dashboard or supported CLI flows.
+
+The installer backs up the pre-migration config and state under `/var/backups/honeymesh/pre-236.*` before changing ownership. It rejects symlinks and hard-linked state files. It preserves existing certificate and configuration bytes on upgrade. For rollback to 2.3.5, stop and disable `honeymesh.service`, restore the backup config/state if necessary, then install the older package and start it manually. The `drop_privileges` config key is obsolete: the service account determines runtime identity. A root-launched daemon with `drop_privileges=true` now exits with a migration message.
+
+On systems without systemd, package installation prepares the account and files without starting a daemon. Start it with the same account and capability policy used by the service unit. A plain `runuser` invocation without capabilities is insufficient for XDP protection.

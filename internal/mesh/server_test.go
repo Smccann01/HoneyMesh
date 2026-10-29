@@ -52,15 +52,29 @@ func TestHandleBanRequiresTrustedNetworkSharing(t *testing.T) {
 	}
 }
 
+func TestMeshBanRejectsOversizedBody(t *testing.T) {
+	previous := SharingEnabled
+	defer func() { SharingEnabled = previous }()
+	SharingEnabled = func() bool { return true }
+	s := &Server{onBan: func(string, BanSignal, time.Time) { t.Fatal("oversized ban reached handler") }}
+	body := `{"ip":"1.2.3.4","reason":"` + strings.Repeat("x", 65<<10) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/mesh/ban", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	s.handleBan(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized body status %d", rec.Code)
+	}
+}
+
 func TestBroadcastBanStopsWhenSharingDisabled(t *testing.T) {
 	var calls atomic.Int32
-	var payload string
+	payloads := make(chan string, 1)
 	s := &Server{
 		client: &http.Client{
 			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				calls.Add(1)
 				body, _ := io.ReadAll(r.Body)
-				payload = string(body)
+				payloads <- string(body)
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Body:       io.NopCloser(strings.NewReader("ok")),
@@ -85,11 +99,12 @@ func TestBroadcastBanStopsWhenSharingDisabled(t *testing.T) {
 		JA4:    "t13d1516h2_aaaaaaaaaaaa_bbbbbbbbbbbb",
 		JA3:    "abc123",
 	})
-	time.Sleep(100 * time.Millisecond)
-	if calls.Load() == 0 {
+	select {
+	case payload := <-payloads:
+		if !strings.Contains(payload, "\"ja4\":\"t13d1516h2_aaaaaaaaaaaa_bbbbbbbbbbbb\"") || !strings.Contains(payload, "\"ja3\":\"abc123\"") {
+			t.Fatalf("expected JA4 and JA3 in broadcast payload, got %s", payload)
+		}
+	case <-time.After(time.Second):
 		t.Fatal("broadcast should publish when sharing is enabled")
-	}
-	if !strings.Contains(payload, "\"ja4\":\"t13d1516h2_aaaaaaaaaaaa_bbbbbbbbbbbb\"") || !strings.Contains(payload, "\"ja3\":\"abc123\"") {
-		t.Fatalf("expected JA4 and JA3 in broadcast payload, got %s", payload)
 	}
 }

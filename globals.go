@@ -48,10 +48,18 @@ type MarketplaceConfig struct {
 
 type MeshConfig struct {
 	Peers              []string             `json:"peers"`
+	TLS                MeshTLSConfig        `json:"tls"`
 	Quorum             float64              `json:"quorum"`
 	MinPeers           int                  `json:"min_peers"`
 	AuthoritativePeers []string             `json:"authoritative_peers"`
 	TrustedNetworks    []TrustedMeshNetwork `json:"trusted_networks"`
+}
+
+type MeshTLSConfig struct {
+	CertFile     string `json:"cert_file"`
+	KeyFile      string `json:"key_file"`
+	PeerCAFile   string `json:"peer_ca_file"`
+	ClientCAFile string `json:"client_ca_file"`
 }
 
 type TrustedMeshNetwork struct {
@@ -221,6 +229,7 @@ func SetIfaceMode(iface string, mode IfaceMode) {
 
 var (
 	configFile string
+	stateDir   string
 	configDir  string
 	config     Config
 
@@ -303,8 +312,6 @@ var (
 	exchangeObservedClusters map[string]time.Time
 
 	startTime = time.Now()
-
-	privDropped bool
 )
 
 // ────────────────────────────────────────────────

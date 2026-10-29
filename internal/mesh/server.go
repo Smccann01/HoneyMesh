@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -69,6 +70,7 @@ const peerStaleTTL = 80 * time.Second
 
 // Server represents a HoneyMesh federation node.
 type Server struct {
+	httpServer          *http.Server
 	bindIP              string
 	advIP               string
 	port                int
@@ -96,7 +98,10 @@ func NewTrustRegistry() *TrustRegistry {
 type TrustRegistry struct{}
 
 // StartMeshServer starts the mesh server and returns a controller.
-func StartMeshServer(bindIP string, advIP string, port int, tlsCfg *tls.Config, clientTLS *tls.Config, onBan BanHandler, onAllow AllowHandler, onPeer PeerHandler, statsFn func() HeartbeatStats, strictHeartbeatAddr bool) *Server {
+func StartMeshServer(bindIP string, advIP string, port int, tlsCfg *tls.Config, clientTLS *tls.Config, onBan BanHandler, onAllow AllowHandler, onPeer PeerHandler, statsFn func() HeartbeatStats, strictHeartbeatAddr bool) (*Server, error) {
+	if tlsCfg == nil || clientTLS == nil {
+		return nil, fmt.Errorf("mesh TLS configuration is required")
+	}
 	s := &Server{
 		bindIP: bindIP,
 		advIP:  advIP,
@@ -128,18 +133,35 @@ func StartMeshServer(bindIP string, advIP string, port int, tlsCfg *tls.Config, 
 
 	addr := net.JoinHostPort(bindIP, fmt.Sprintf("%d", port))
 	srv := &http.Server{
-		Addr:      addr,
-		Handler:   mux,
-		TLSConfig: tlsCfg,
+		Addr:              addr,
+		Handler:           mux,
+		TLSConfig:         tlsCfg,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
 	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen on mesh address %s: %w", addr, err)
+	}
+	s.httpServer = srv
 
 	go func() {
-		if err := srv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
-			log.Printf("[MESH] Server failed: %v", err)
+		if err := srv.Serve(tls.NewListener(listener, tlsCfg)); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("[MESH] Server failed: %v", err)
 		}
 	}()
 
-	return s
+	return s, nil
+}
+
+func (s *Server) Shutdown(ctx context.Context) error {
+	if s == nil || s.httpServer == nil {
+		return nil
+	}
+	return s.httpServer.Shutdown(ctx)
 }
 
 // ConnectToPeer establishes a heartbeat loop with a peer.
@@ -297,7 +319,7 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		Addr       string         `json:"addr"`
 		Capability PeerCapability `json:"capability"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -360,7 +382,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		Stats      HeartbeatStats `json:"stats"`
 		Capability PeerCapability `json:"capability"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -445,7 +467,7 @@ func (s *Server) handleBan(w http.ResponseWriter, r *http.Request) {
 		ObservedAt string `json:"observed_at"`
 		TTLSeconds int    `json:"ttl_seconds"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -487,7 +509,7 @@ func (s *Server) handleAllow(w http.ResponseWriter, r *http.Request) {
 		ObservedAt string `json:"observed_at"`
 		TTLSeconds int    `json:"ttl_seconds"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}

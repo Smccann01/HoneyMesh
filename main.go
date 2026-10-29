@@ -3,17 +3,17 @@ package main
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go -target amd64,arm64 bpf ./bpf/main.c -- -I./bpf
 
 import (
+	"context"
 	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"flag"
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
-	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,13 +21,12 @@ import (
 
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/rlimit"
-	"golang.org/x/sys/unix"
 
 	"honeymesh/internal/license"
 	"honeymesh/internal/mesh"
 )
 
-const Version = "v2.3.3-Iron-Hive"
+const Version = "v2.3.6-rc1-Iron-Hive"
 
 func printStartupBanner() {
 	fmt.Println("\x1b[38;5;208m" +
@@ -50,24 +49,40 @@ func printStartupBanner() {
 
 func main() {
 	// ─────────────────────────────────────────────
-	// 1. SYSTEM PREP
-	// ─────────────────────────────────────────────
-	if err := rlimit.RemoveMemlock(); err != nil {
-		log.Fatalf("[BOOT]⬡ Failed to raise memlock limit: %v", err)
-	}
-
-	// ─────────────────────────────────────────────
 	// 2. FLAGS
 	// ─────────────────────────────────────────────
 	flag.StringVar(&configFile, "config", "honeymesh.json", "Path to configuration file")
+	flag.StringVar(&stateDir, "state-dir", ".", "Writable state directory")
 	genTokenFlag := flag.Bool("token", false, "Generate Mesh Join Token")
 	joinUrlFlag := flag.String("join", "", "Join mesh master (URL)")
 	joinTokenFlag := flag.String("t", "", "Join token")
 	registerExchangeFlag := flag.String("register-exchange", "", "Register this node with NetTools.cloud (base URL)")
+	migrateStateFlag := flag.Bool("migrate-state", false, "Create private runtime state from the operator config and exit")
 	enrollTokenFlag := flag.String("enroll-token", "", "NetTools.cloud enrollment token")
 	repairFlag := flag.Bool("repair", false, "Repair/Regenerate local identity")
 	setClusterIDFlag := flag.String("set-cluster-id", "", "Manually set cluster ID")
 	flag.Parse()
+	if abs, err := filepath.Abs(configFile); err == nil {
+		configFile = abs
+	} else {
+		log.Fatalf("[BOOT] Invalid config path: %v", err)
+	}
+	if abs, err := filepath.Abs(stateDir); err == nil {
+		stateDir = abs
+	} else {
+		log.Fatalf("[BOOT] Invalid state directory: %v", err)
+	}
+	if err := os.Chdir(stateDir); err != nil {
+		log.Fatalf("[BOOT] Cannot enter state directory %q: %v", stateDir, err)
+	}
+	if *migrateStateFlag {
+		loadConfig()
+		if !saveConfig() {
+			log.Fatal("[STATE] Migration failed")
+		}
+		log.Print("[STATE] Runtime state ready")
+		return
+	}
 
 	// ─────────────────────────────────────────────
 	// 3. LICENSE + CLUSTER ID
@@ -131,11 +146,20 @@ func main() {
 		fmt.Printf("NetTools.cloud registration complete. Node ID: %s\n", config.Exchange.NodeID)
 		return
 	}
+	if err := rlimit.RemoveMemlock(); err != nil {
+		log.Fatalf("[BOOT] Failed to raise memlock limit: %v", err)
+	}
 
 	// ─────────────────────────────────────────────
 	// 5. CORE INIT
 	// ─────────────────────────────────────────────
 	loadConfig()
+	if config.DropPrivileges {
+		if os.Geteuid() == 0 {
+			log.Fatal("[SEC] drop_privileges is obsolete; start the honeymesh system service as its dedicated user")
+		}
+		log.Print("[SEC] drop_privileges is obsolete; process identity is managed by the system service")
+	}
 	if err := refreshMarketplaceLicense(); err != nil {
 		log.Printf("[LICENSE] Marketplace refresh at startup: %v", err)
 	}
@@ -259,33 +283,9 @@ func main() {
 	}
 	log.Printf("[MESH] Controller listening at %s:%d", config.BindIP, mPort)
 
-	cert, err := tls.LoadX509KeyPair(config.Security.CertFile, config.Security.KeyFile)
+	tlsCfg, clientTLS, err := meshTLSConfigs(config.TrustedMeshNetworkEnabled, advertiseAddr())
 	if err != nil {
-		log.Fatalf("[Mesh] Failed to load TLS cert/key: %v", err)
-	}
-
-	caCert, err := os.ReadFile(config.Security.CACert)
-	if err != nil {
-		log.Fatalf("[Mesh] Failed to load CA cert: %v", err)
-	}
-
-	caPool := x509.NewCertPool()
-	if !caPool.AppendCertsFromPEM(caCert) {
-		log.Fatalf("[Mesh] Failed to parse CA certificate")
-	}
-
-	tlsCfg := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		ClientCAs:    caPool,
-		ClientAuth:   tls.RequireAndVerifyClientCert,
-		MinVersion:   tls.VersionTLS13,
-	}
-
-	clientTLS := &tls.Config{
-		Certificates:       []tls.Certificate{cert},
-		RootCAs:            caPool,
-		MinVersion:         tls.VersionTLS13,
-		InsecureSkipVerify: true,
+		log.Fatalf("[Mesh] TLS setup failed: %v", err)
 	}
 
 	statsFn := func() mesh.HeartbeatStats {
@@ -298,7 +298,10 @@ func main() {
 		}
 	}
 	strictHB := config.Security.StrictHeartbeatAddr != nil && *config.Security.StrictHeartbeatAddr
-	scp = mesh.StartMeshServer(config.BindIP, advertiseAddr(), mPort, tlsCfg, clientTLS, handleRemoteBan, handleRemoteAllow, addPeer, statsFn, strictHB)
+	scp, err = mesh.StartMeshServer(config.BindIP, advertiseAddr(), mPort, tlsCfg, clientTLS, handleRemoteBan, handleRemoteAllow, addPeer, statsFn, strictHB)
+	if err != nil {
+		log.Fatalf("[MESH] Startup failed: %v", err)
+	}
 
 	if trustedMeshNetworkEnabled() {
 		for _, peer := range config.Mesh.Peers {
@@ -320,24 +323,24 @@ func main() {
 		banMutex.Unlock()
 	}
 
-	go func() {
-		ifaceMode := IfaceEnforce
-		if len(config.Ifaces) > 0 {
-			log.Printf("[BOOT]⬡ Attaching interfaces (%d)...", len(config.Ifaces))
+	if len(config.Ifaces) > 0 {
+		log.Printf("[BOOT] Attaching interfaces (%d)...", len(config.Ifaces))
+	}
+	for _, ifName := range config.Ifaces {
+		if err := applyInterfaceMode(ifName, IfaceEnforce); err != nil {
+			log.Fatalf("[BOOT] Interface attach failed: %v", err)
 		}
-		for _, ifName := range config.Ifaces {
-			applyInterfaceMode(ifName, ifaceMode)
-		}
-		if len(config.Ifaces) > 0 {
-			log.Printf("[BOOT]⬡ Interface attach complete")
-		}
-	}()
+	}
+	if len(config.Ifaces) > 0 {
+		log.Print("[BOOT] Interface attach complete")
+	}
 
 	// ─────────────────────────────────────────────
 	// 11. DASHBOARD
 	// ─────────────────────────────────────────────
 	waitForTrapStartup(5 * time.Second)
 	waitForRingbufStartup(5 * time.Second)
+	var dashboardServer *http.Server
 	if strings.ToLower(config.UIMode) == "tui" {
 		// Keep logs from breaking the TUI layout.
 		if f, err := os.OpenFile("tui.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
@@ -347,18 +350,14 @@ func main() {
 		printStartupBanner()
 		go startTUI(shutdown)
 	} else {
+		var err error
+		dashboardServer, err = startSecureDashboard(config.WebPort)
+		if err != nil {
+			log.Fatalf("[DASHBOARD] Startup failed: %v", err)
+		}
 		log.Printf("[DASHBOARD] SOC Console running on https://%s:%s", config.BindIP, config.WebPort)
 		log.Print("[BOOT]⬡ Admin token available in the private configuration")
 		printStartupBanner()
-		go startSecureDashboard(config.WebPort)
-	}
-
-	if config.DropPrivileges {
-		if err := dropPrivileges(); err != nil {
-			log.Printf("[SEC] Failed to drop privileges: %v", err)
-		} else {
-			log.Printf("[SEC] Dropped privileges")
-		}
 	}
 
 	// ─────────────────────────────────────────────
@@ -370,6 +369,16 @@ func main() {
 
 	log.Println("[HoneyMesh] Shutdown signal received...")
 	close(shutdown)
+	if scp != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = scp.Shutdown(ctx)
+		cancel()
+	}
+	if dashboardServer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = dashboardServer.Shutdown(ctx)
+		cancel()
+	}
 	time.Sleep(200 * time.Millisecond)
 	detachFirewall()
 	if db != nil {
@@ -446,93 +455,4 @@ func removePeer(peer string) {
 	}
 	config.Mesh.Peers = out
 	saveConfig()
-}
-
-func dropPrivileges() error {
-	targetUID, targetGID, err := resolveDropIDs()
-	if err != nil {
-		return err
-	}
-
-	// Best-effort ownership fixes for files we write after startup.
-	_ = os.Chown("honeymesh.db", targetUID, targetGID)
-	_ = os.Chown("honeymesh.json", targetUID, targetGID)
-	_ = os.Chown("license.json", targetUID, targetGID)
-
-	// Keep capabilities across setuid.
-	if err := unix.Prctl(unix.PR_SET_KEEPCAPS, 1, 0, 0, 0); err != nil {
-		return err
-	}
-
-	if err := syscall.Setgid(targetGID); err != nil {
-		return err
-	}
-	if err := syscall.Setuid(targetUID); err != nil {
-		return err
-	}
-	if err := setCaps(); err != nil {
-		return err
-	}
-	privDropped = true
-	return nil
-}
-
-func setCaps() error {
-	// Request minimal caps for XDP attach/detach and raw sockets.
-	caps := []int{
-		unix.CAP_NET_ADMIN,
-		unix.CAP_NET_RAW,
-		unix.CAP_BPF,
-		unix.CAP_PERFMON,
-	}
-
-	var hdr unix.CapUserHeader
-	hdr.Version = unix.LINUX_CAPABILITY_VERSION_3
-	hdr.Pid = 0
-	data := [2]unix.CapUserData{}
-	for _, c := range caps {
-		idx := c / 32
-		bit := uint(c % 32)
-		data[idx].Permitted |= 1 << bit
-		data[idx].Effective |= 1 << bit
-	}
-	return unix.Capset(&hdr, &data[0])
-}
-
-func resolveDropIDs() (int, int, error) {
-	if config.DropUser == "" || config.DropUser == "nobody" {
-		if uidStr, ok := os.LookupEnv("SUDO_UID"); ok {
-			gidStr, _ := os.LookupEnv("SUDO_GID")
-			uid, err := strconv.Atoi(uidStr)
-			if err != nil {
-				return 0, 0, err
-			}
-			gid, err := strconv.Atoi(gidStr)
-			if err != nil {
-				return 0, 0, err
-			}
-			return uid, gid, nil
-		}
-	}
-
-	u, err := user.Lookup(config.DropUser)
-	if err != nil {
-		return 0, 0, err
-	}
-	uid, err := strconv.Atoi(u.Uid)
-	if err != nil {
-		return 0, 0, err
-	}
-	gid := uid
-	if config.DropGroup != "" {
-		g, err := user.LookupGroup(config.DropGroup)
-		if err != nil {
-			return 0, 0, err
-		}
-		gid, err = strconv.Atoi(g.Gid)
-		if err != nil {
-			return 0, 0, err
-		}
-	}
-	return uid, gid, nil
 }

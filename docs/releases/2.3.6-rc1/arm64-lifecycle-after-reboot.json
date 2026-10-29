@@ -1,0 +1,22 @@
+{
+    "CommandId": "bdc22592-0d26-4e98-aff1-8c8f36429f6d",
+    "InstanceId": "i-0d23e3492f753e75f",
+    "Comment": "",
+    "DocumentName": "AWS-RunShellScript",
+    "DocumentVersion": "$DEFAULT",
+    "PluginName": "aws:runShellScript",
+    "ResponseCode": 0,
+    "ExecutionStartDateTime": "2026-10-29T05:29:37.417Z",
+    "ExecutionElapsedTime": "PT0.073S",
+    "ExecutionEndDateTime": "2026-10-29T05:29:37.417Z",
+    "Status": "Success",
+    "StatusDetails": "Success",
+    "StandardOutputContent": "boot_id=8df26528-5103-4dda-9d2a-b95b4d173bd0\nservice_pid=1990\nUid:\t993\t993\t993\t993\nGid:\t993\t993\t993\t993\nCapEff:\t000000c000003400\nNoNewPrivs:\t1\ncert_sha256=6c5b391ae82003ba89b5cbabcd04dfbb7879e79f5d0fe75450ac4721dca470a2\npost_reboot_service=PASS\n",
+    "StandardOutputUrl": "",
+    "StandardErrorContent": "",
+    "StandardErrorUrl": "",
+    "CloudWatchOutputConfig": {
+        "CloudWatchLogGroupName": "",
+        "CloudWatchOutputEnabled": false
+    }
+}

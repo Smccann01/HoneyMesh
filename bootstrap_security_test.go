@@ -8,22 +8,23 @@ import (
 )
 
 func TestSaveConfigKeepsAdminTokenPrivate(t *testing.T) {
-	previousConfig, previousFile := config, configFile
-	t.Cleanup(func() { config, configFile = previousConfig, previousFile })
+	previousConfig, previousFile, previousState := config, configFile, stateDir
+	t.Cleanup(func() { config, configFile, stateDir = previousConfig, previousFile, previousState })
 	configFile = filepath.Join(t.TempDir(), "honeymesh.json")
+	stateDir = filepath.Dir(configFile)
 	config = Config{AdminToken: "synthetic-token"}
 	if !saveConfig() {
 		t.Fatal("saveConfig failed")
 	}
-	info, err := os.Stat(configFile)
+	info, err := os.Stat(runtimeStatePath())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Mode().Perm() != 0600 {
-		t.Fatalf("config permissions = %o; want 600", info.Mode().Perm())
+		t.Fatalf("state permissions = %o; want 600", info.Mode().Perm())
 	}
-	var saved Config
-	data, err := os.ReadFile(configFile)
+	var saved runtimeState
+	data, err := os.ReadFile(runtimeStatePath())
 	if err != nil {
 		t.Fatal(err)
 	}

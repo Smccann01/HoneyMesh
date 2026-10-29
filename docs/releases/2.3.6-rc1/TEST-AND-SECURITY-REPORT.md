@@ -1,0 +1,30 @@
+# HoneyMesh 2.3.6-rc1 system service test report
+
+**Run:** 2026-10-29 America/Chicago. **Result:** candidate passes the tested service, package, upgrade, and vulnerability gates. This is a release candidate; no production host was changed.
+
+## Change under test
+
+The packaged daemon now runs as the static `honeymesh` system user through `honeymesh.service`, with `NoNewPrivileges=yes` and only `CAP_BPF`, `CAP_PERFMON`, `CAP_NET_ADMIN`, `CAP_NET_RAW`, and `CAP_NET_BIND_SERVICE`. Runtime state is private under `/var/lib/honeymesh`; the service reads but cannot rewrite the operator config and TLS key under `/etc/honeymesh`. The installer backs up pre-migration config and state under `/var/backups/honeymesh/pre-236.*`. The old in-process UID switch is removed. The minimum kernel is now **5.8**, because the service relies on `CAP_BPF` and `CAP_PERFMON`, introduced in Linux 5.8 per [capabilities(7)](https://man7.org/linux/man-pages/man7/capabilities.7.html).
+
+The root config's changed interface, trap, and security selections take precedence over the saved runtime overlay, while the generated admin token stays in the overlay. Dashboard and TUI interface changes persist across restart. Dashboard, mesh listener, and configured XDP attachment now fail startup explicitly when they cannot become ready.
+
+## Reproducible evidence
+
+| Check | Result | Proof |
+| --- | --- | --- |
+| Go unit tests, race tests, `go vet` | PASS | `GOTOOLCHAIN=go1.26.10 go test ./...`, `go test -race ./...`, `go vet ./...` all exited 0 after the final Go edit. `runtime_state_test.go` covers immutable operator config, persistence, and config-change precedence. |
+| Service unit and scripts | PASS | `systemd-analyze verify packaging/honeymesh.service`, `bash -n tools/build-linux-packs.sh tools/probe-service-user.sh packaging/activate-service.sh`, and `sh -n packaging/setup-service-state.sh` exited 0. |
+| Six fresh package installs | PASS | Debian, RPM, and tar on AMD64 and ARM64 each created the service account and a `honeymesh:honeymesh` mode-`0600` runtime state. ARM64 container tests used QEMU; the final ARM64 tar also ran natively. |
+| Six 2.3.5-to-2.3.6 upgrades | PASS | Debian, RPM, and tar on AMD64 and ARM64 preserved a customized root config, the node-key SHA-256, and an existing state marker; the new private runtime state was created. Debian tests used `--force-confold`; RPM tests used `--nodeps` in the disposable container. |
+| Debian AMD64 rollback | PASS | A disposable container installed 2.3.5, upgraded to 2.3.6, then downgraded with `dpkg --force-downgrade --force-confold`; the node key hash remained unchanged and `dpkg-query` reported 2.3.5. |
+| AMD64 non-root XDP probe | PASS | Final package binary, UID 999, `NoNewPrivs: 1`, `CapEff: 000000c000003400`. API detached and reattached XDP and persisted selection; low-port TCP trap probes were `connected,connected,timeout`, then allow restored connectivity. See `tools/probe-service-user.sh` in the source archive. |
+| Native ARM64 `systemd` service | PASS | AWS AL2023 Graviton, kernel `6.18.56-125.164.amzn2023.aarch64`. Process UID/GID 993, `NoNewPrivs: 1`, `CapEff` and `CapBnd` both `000000c000003400`. Dashboard health HTTP 200; XDP created by UID 993; interface API detach/attach HTTP 200; low-port trap ban `connected,connected,timeout`; allow restored connection; restart reattached XDP; stop removed the XDP link. SSM command `4a701a99-8781-463e-8f3e-304d52df31d7` returned `Success`, code 0, and `native_arm64_service_test=PASS`. This functional run used tar SHA-256 `3535058e4c67ef63674413c19ee1e1ba50d8a59936f16bb13290d35db8003c63`; the final tar differs only in its installer stop-before-copy fix. Full output: `arm64-native-evidence.json`. |
+| Final ARM64 tar lifecycle | PASS | Final tar SHA-256 `0b41349f3ec3073650ebe6afb61917ec697236f5f033b8e35520365295724b2a` installed on a native Graviton host. A repeated install succeeded with the service initially active. A new node key and certificate were signed by the existing CA, installed with root:`honeymesh` access, and served by the restarted dashboard; certificate SHA-256 changed from `c016e366...` to `6c5b391a...`. After EC2 reboot, boot ID changed from `8e5091b0...` to `8df26528...`; `systemd` enabled and started HoneyMesh as UID 993 with the same capabilities, health HTTP 200, and the rotated certificate hash persisted. SSM commands `619a0637-bd50-46a3-a9e1-5a54b988c2cf` and `bdc22592-0d26-4e98-aff1-8c8f36429f6d` returned `Success`, code 0. Full output: `arm64-lifecycle-before-reboot.json`, `arm64-lifecycle-after-reboot.json`. |
+| Go vulnerability scans | PASS | Final source and exact AMD64/ARM64 Debian-package binaries: zero findings in `security-scan/source.json`, `binary-amd64.json`, and `binary-arm64.json`. |
+| Artifact integrity | PASS | Seven entries in `SHA256SUMS` (six packages and source archive) returned `OK`. |
+
+The functional native test used CloudFormation stack `honeymesh-236-arm64-final-test`, instance `i-077f372d01e1cd40c`, and an encrypted, private S3 artifact bucket. After evidence capture, the stack was deleted, EC2 reported `terminated`, and S3 `HeadBucket` returned 404. The lifecycle test used separate stack `honeymesh-236-arm64-lifecycle-test` and instance `i-0d23e3492f753e75f`; it too was deleted, EC2 reported `terminated`, and its bucket returned 404. An early native run exposed a security-policy overlay bug; it was fixed and rescanned. The lifecycle run exposed the tar installer trying to overwrite a running executable; the final tar stops the active service before copying it, then starts it again.
+
+## Limits and release handling
+
+Linux 5.4-5.7 is no longer supported by this non-root service design. The package installer fails on those kernels instead of starting an unprotected service. Debian automated upgrades must set a conffile policy; the tested policy was `--force-confold`. Rollback instructions are in `MANUAL.md`; only Debian AMD64 package downgrade was exercised, without restoring a backup. Paid AWS Marketplace listing and production deployment were outside this test run.

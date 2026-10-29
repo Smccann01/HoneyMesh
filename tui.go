@@ -426,9 +426,17 @@ func handleTUICommand(reader *bufio.Reader, screen *int, mu *sync.Mutex, inputAc
 		name := parts[2]
 		switch strings.ToLower(parts[1]) {
 		case "attach":
-			applyInterfaceMode(name, IfaceEnforce)
+			if err := applyInterfaceMode(name, IfaceEnforce); err != nil {
+				fmt.Printf("interface attach error: %v\n", err)
+			} else if err := persistInterfaceSelection(name, true); err != nil {
+				fmt.Printf("interface state error: %v\n", err)
+			}
 		case "detach":
-			applyInterfaceMode(name, IfaceOff)
+			if err := applyInterfaceMode(name, IfaceOff); err != nil {
+				fmt.Printf("interface detach error: %v\n", err)
+			} else if err := persistInterfaceSelection(name, false); err != nil {
+				fmt.Printf("interface state error: %v\n", err)
+			}
 		}
 	case "license":
 		if len(parts) < 2 {

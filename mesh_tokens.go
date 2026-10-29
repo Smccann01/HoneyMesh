@@ -17,9 +17,8 @@ type joinToken struct {
 var joinTokenMu sync.Mutex
 
 func joinTokenDir() string {
-	const dir = "/var/lib/honeymesh"
-	if err := os.MkdirAll(dir, 0755); err == nil {
-		return dir
+	if stateDir != "" {
+		return stateDir
 	}
 	return "."
 }

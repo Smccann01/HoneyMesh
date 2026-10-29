@@ -1,0 +1,22 @@
+{
+    "CommandId": "619a0637-bd50-46a3-a9e1-5a54b988c2cf",
+    "InstanceId": "i-0d23e3492f753e75f",
+    "Comment": "",
+    "DocumentName": "AWS-RunShellScript",
+    "DocumentVersion": "$DEFAULT",
+    "PluginName": "aws:runShellScript",
+    "ResponseCode": 0,
+    "ExecutionStartDateTime": "2026-10-29T05:28:38.120Z",
+    "ExecutionElapsedTime": "PT4.728S",
+    "ExecutionEndDateTime": "2026-10-29T05:28:42.120Z",
+    "Status": "Success",
+    "StatusDetails": "Success",
+    "StandardOutputContent": "/tmp/honeymesh-2.3.6-rc1-Iron-Hive-linux-arm64.tar.gz: OK\nHoneyMesh v2.3.6-rc1-Iron-Hive installed.\nboot_id=8e5091b0-ad15-4cf0-9708-2f1e3a870e6e\nservice_pid=2605\ncert_sha256_before=c016e366864e91985efae7df3ead21d4fa95bca82dedf4f2120999d48d7bce32\ncert_sha256_after=6c5b391ae82003ba89b5cbabcd04dfbb7879e79f5d0fe75450ac4721dca470a2\ncertificate_rotation=PASS\n",
+    "StandardOutputUrl": "",
+    "StandardErrorContent": "2026/10/29 05:28:39 [CONFIG] Loaded node=honeymesh-node bind=127.0.0.1 web=8443\n2026/10/29 05:28:39 [STATE] Runtime state ready\n",
+    "StandardErrorUrl": "",
+    "CloudWatchOutputConfig": {
+        "CloudWatchLogGroupName": "",
+        "CloudWatchOutputEnabled": false
+    }
+}
