@@ -2,7 +2,7 @@
 
 HoneyMesh 2.3.6 Iron Hive release candidate source code. The GitHub release is a **prerelease**; production rollout is a separate decision.
 
-Download the Linux packages, operator manual, source archive, checksums, and test report from the [2.3.6 release candidate](https://github.com/Smccann01/HoneyMesh/releases/tag/v2.3.6-rc1).
+Download the AMD64 packages, source archive, checksums, and protocol test report from the [2.3.6-rc2 release candidate](https://github.com/Smccann01/HoneyMesh/releases/tag/v2.3.6-rc2). The rc2 package fixes the federation trust-lock deadlock and accepts licenses from the updated [license generator](tools/license-keygen/README.md).
 
 The packaged daemon runs as the dedicated `honeymesh` system user through `systemd`. Linux kernel 5.8 or newer is required for its bounded BPF capabilities. Read [MANUAL.md](MANUAL.md) for installation, migration, service handover, and rollback instructions.
 
@@ -13,6 +13,6 @@ go test ./...
 go build ./...
 ```
 
-Package build and verification scripts are in `tools/`. The [2.3.6 test and security report](docs/releases/2.3.6-rc1/TEST-AND-SECURITY-REPORT.md) records the package, upgrade, native ARM64, vulnerability, reboot, and certificate checks. See [ARCHITECTURE.md](ARCHITECTURE.md) for architecture.
+Package build and verification scripts are in `tools/`. The [rc2 protocol test report](docs/releases/2.3.6-rc2/protocol-amd64-3node/TEST-REPORT.md) records three-node AMD64 federation and TCP, UDP, and ICMP checks. The [rc1 test and security report](docs/releases/2.3.6-rc1/TEST-AND-SECURITY-REPORT.md) records earlier package, upgrade, native ARM64, vulnerability, reboot, and certificate checks; Arm64 was not rebuilt or retested for rc2. See [ARCHITECTURE.md](ARCHITECTURE.md) for architecture.
 
 Production signing keys, credentials, and runtime configuration are not included in this repository.

@@ -1,0 +1,22 @@
+{
+    "CommandId": "4a801eec-59f3-4c13-813e-9acd6abf7368",
+    "InstanceId": "i-05e2e4c86591461e3",
+    "Comment": "HoneyMesh rc2 final post ban a",
+    "DocumentName": "AWS-RunShellScript",
+    "DocumentVersion": "$DEFAULT",
+    "PluginName": "aws:runShellScript",
+    "ResponseCode": 0,
+    "ExecutionStartDateTime": "2026-10-29T16:14:53.797Z",
+    "ExecutionElapsedTime": "PT7.619S",
+    "ExecutionEndDateTime": "2026-10-29T16:15:00.797Z",
+    "Status": "Success",
+    "StatusDetails": "Success",
+    "StandardOutputContent": "{\"blocks_mesh\": 0, \"category\": \"MANUAL\", \"license_tier\": \"pro\", \"mesh_intel_received\": 0, \"peer_online\": 3, \"reason\": \"three-node amd64 federation test\", \"target\": \"10.77.0.4\"}\n{\"destination\": \"10.77.0.1\", \"expected\": \"blocked\", \"results\": {\"icmp_echo\": \"no_reply\", \"tcp_80\": \"no_reply\", \"tcp_8448\": \"no_reply\", \"udp_53\": \"no_reply\", \"udp_9999\": \"no_reply\"}, \"source\": \"10.77.0.4\"}\n",
+    "StandardOutputUrl": "",
+    "StandardErrorContent": "",
+    "StandardErrorUrl": "",
+    "CloudWatchOutputConfig": {
+        "CloudWatchLogGroupName": "",
+        "CloudWatchOutputEnabled": false
+    }
+}

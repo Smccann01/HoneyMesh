@@ -1,0 +1,22 @@
+{
+    "CommandId": "b7534588-f305-4c76-8005-d3cf2044da20",
+    "InstanceId": "i-03cd327bb2233c409",
+    "Comment": "HoneyMesh rc2 baseline b",
+    "DocumentName": "AWS-RunShellScript",
+    "DocumentVersion": "$DEFAULT",
+    "PluginName": "aws:runShellScript",
+    "ResponseCode": 0,
+    "ExecutionStartDateTime": "2026-10-29T16:11:30.672Z",
+    "ExecutionElapsedTime": "PT0.093S",
+    "ExecutionEndDateTime": "2026-10-29T16:11:30.672Z",
+    "Status": "Success",
+    "StatusDetails": "Success",
+    "StandardOutputContent": "{\"destination\": \"10.77.0.1\", \"expected\": \"open\", \"results\": {\"icmp_echo\": \"open\", \"tcp_80\": \"open\", \"tcp_8448\": \"open\", \"udp_53\": \"open\", \"udp_9999\": \"open\"}, \"source\": \"10.77.0.4\"}\n",
+    "StandardOutputUrl": "",
+    "StandardErrorContent": "",
+    "StandardErrorUrl": "",
+    "CloudWatchOutputConfig": {
+        "CloudWatchLogGroupName": "",
+        "CloudWatchOutputEnabled": false
+    }
+}

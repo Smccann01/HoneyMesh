@@ -1,0 +1,22 @@
+{
+    "CommandId": "58a3bd81-1c49-4bc2-bb65-ab4a1012a9e7",
+    "InstanceId": "i-03cd327bb2233c409",
+    "Comment": "HoneyMesh rc2 prepare b",
+    "DocumentName": "AWS-RunShellScript",
+    "DocumentVersion": "$DEFAULT",
+    "PluginName": "aws:runShellScript",
+    "ResponseCode": 0,
+    "ExecutionStartDateTime": "2026-10-29T16:10:26.449Z",
+    "ExecutionElapsedTime": "PT5.617S",
+    "ExecutionEndDateTime": "2026-10-29T16:10:31.449Z",
+    "Status": "Success",
+    "StatusDetails": "Success",
+    "StandardOutputContent": "Completed 3.7 KiB/3.7 KiB (56.1 KiB/s) with 1 file(s) remaining\rdownload: s3://honeymesh-236-rc2-protocol-amd64-te-artifactbucket-yammunoyfzxy/scripts/prepare-node.sh to ../../tmp/prepare-node.sh\n/tmp/honeymesh-2.3.6-rc2-Iron-Hive-linux-amd64.tar.gz: OK\nGenerated unique local HoneyMesh certificates in /etc/honeymesh/certs.\nHoneyMesh state backup: /var/backups/honeymesh/pre-236.XRRR13\nHoneyMesh v2.3.6-rc2-Iron-Hive installed.\nnode_prepared=b arch=x86_64 self=172.31.78.211 peers=172.31.77.183,172.31.72.83\nbinary_sha256=04e28867f2be785c3a64ead1b6d6c072a25855fc7c0bfee21b1884855844a3ca\nca_cert_sha256=0b8b0edb6f2125aeb6a3560cb41324d004ae295848461b2aa0160e7450101798\n",
+    "StandardOutputUrl": "",
+    "StandardErrorContent": "2026/10/29 16:10:29 [CONFIG] Loaded node=honeymesh-node bind=127.0.0.1 web=8443\n2026/10/29 16:10:29 [STATE] Runtime state ready\nCreated symlink /etc/systemd/system/multi-user.target.wants/honeymesh.service → /usr/lib/systemd/system/honeymesh.service.\n2026/10/29 16:10:31 [CONFIG] Loaded node=honeymesh-federation-b bind=172.31.78.211 web=8443\n2026/10/29 16:10:31 [STATE] Runtime state ready\n",
+    "StandardErrorUrl": "",
+    "CloudWatchOutputConfig": {
+        "CloudWatchLogGroupName": "",
+        "CloudWatchOutputEnabled": false
+    }
+}

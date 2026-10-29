@@ -1,0 +1,22 @@
+{
+    "CommandId": "bffeae56-45ae-4967-90fd-9e5f68bb1c6a",
+    "InstanceId": "i-0f50062b8be3acd9c",
+    "Comment": "HoneyMesh rc2 probe setup c",
+    "DocumentName": "AWS-RunShellScript",
+    "DocumentVersion": "$DEFAULT",
+    "PluginName": "aws:runShellScript",
+    "ResponseCode": 0,
+    "ExecutionStartDateTime": "2026-10-29T16:11:06.899Z",
+    "ExecutionElapsedTime": "PT3.635S",
+    "ExecutionEndDateTime": "2026-10-29T16:11:09.899Z",
+    "Status": "Success",
+    "StatusDetails": "Success",
+    "StandardOutputContent": "Completed 1.1 KiB/1.1 KiB (30.5 KiB/s) with 1 file(s) remaining\rdownload: s3://honeymesh-236-rc2-protocol-amd64-te-artifactbucket-yammunoyfzxy/scripts/probe-server.py to ../../tmp/probe-server.py\nCompleted 2.7 KiB/2.7 KiB (57.8 KiB/s) with 1 file(s) remaining\rdownload: s3://honeymesh-236-rc2-protocol-amd64-te-artifactbucket-yammunoyfzxy/scripts/probe-client.py to ../../tmp/probe-client.py\nactive\nNetid State  Recv-Q Send-Q                    Local Address:Port Peer Address:Port\nudp   UNCONN 0      0                             10.77.0.1:9999      0.0.0.0:*   \nudp   UNCONN 0      0                             10.77.0.1:53        0.0.0.0:*   \nudp   UNCONN 0      0                     172.31.72.83%ens5:68        0.0.0.0:*   \nudp   UNCONN 0      0                             127.0.0.1:323       0.0.0.0:*   \nudp   UNCONN 0      0      [fe80::14ff:c1ff:fe3e:2185]%ens5:546          [::]:*   \nudp   UNCONN 0      0                                 [::1]:323          [::]:*   \ntcp   LISTEN 0      4096                       172.31.72.83:8443      0.0.0.0:*   \ntcp   LISTEN 0      4096                       172.31.72.83:9000      0.0.0.0:*   \ntcp   LISTEN 0      128                           10.77.0.1:8448      0.0.0.0:*   \ntcp   LISTEN 0      128                             0.0.0.0:22        0.0.0.0:*   \ntcp   LISTEN 0      128                           10.77.0.1:80        0.0.0.0:*   \ntcp   LISTEN 0      4096                                  *:2222            *:*   \ntcp   LISTEN 0      128                                [::]:22           [::]:*   \n",
+    "StandardOutputUrl": "",
+    "StandardErrorContent": "Running as unit: hmprobe.service\n",
+    "StandardErrorUrl": "",
+    "CloudWatchOutputConfig": {
+        "CloudWatchLogGroupName": "",
+        "CloudWatchOutputEnabled": false
+    }
+}

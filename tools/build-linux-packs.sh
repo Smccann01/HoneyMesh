@@ -320,7 +320,21 @@ SPEC
   fi
 }
 
-build_one amd64 amd64 x86_64
-build_one arm64 arm64 aarch64
+case "${HM_BUILD_ARCHES:-all}" in
+  all)
+    build_one amd64 amd64 x86_64
+    build_one arm64 arm64 aarch64
+    ;;
+  amd64)
+    build_one amd64 amd64 x86_64
+    ;;
+  arm64)
+    build_one arm64 arm64 aarch64
+    ;;
+  *)
+    echo "ERROR: HM_BUILD_ARCHES must be all, amd64, or arm64" >&2
+    exit 1
+    ;;
+esac
 
 echo "Done. Packages written to: $DIST_DIR"

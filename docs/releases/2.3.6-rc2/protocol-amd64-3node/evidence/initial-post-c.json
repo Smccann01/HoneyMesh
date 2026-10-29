@@ -1,0 +1,22 @@
+{
+    "CommandId": "b22f9bea-4782-4739-a07d-10be0c86ddde",
+    "InstanceId": "i-0f50062b8be3acd9c",
+    "Comment": "HoneyMesh rc2 post ban c",
+    "DocumentName": "AWS-RunShellScript",
+    "DocumentVersion": "$DEFAULT",
+    "PluginName": "aws:runShellScript",
+    "ResponseCode": 1,
+    "ExecutionStartDateTime": "2026-10-29T16:12:24.665Z",
+    "ExecutionElapsedTime": "PT8.411S",
+    "ExecutionEndDateTime": "2026-10-29T16:12:32.665Z",
+    "Status": "Failed",
+    "StatusDetails": "Failed",
+    "StandardOutputContent": "Completed 1.5 KiB/1.5 KiB (27.4 KiB/s) with 1 file(s) remaining\rdownload: s3://honeymesh-236-rc2-protocol-amd64-te-artifactbucket-yammunoyfzxy/scripts/state-check.py to ../../tmp/state-check.py\n{\"blocks_mesh\": 1, \"category\": \"REMOTE_MESH\", \"license_tier\": \"pro\", \"mesh_intel_received\": 1, \"peer_online\": 3, \"reason\": \"three-node amd64 federation test\", \"target\": \"10.77.0.4\"}\n{\"destination\": \"10.77.0.1\", \"expected\": \"blocked\", \"results\": {\"icmp_echo\": \"error:timeout:None\", \"tcp_80\": \"error:timeout:None\", \"tcp_8448\": \"error:timeout:None\", \"udp_53\": \"error:timeout:None\", \"udp_9999\": \"error:timeout:None\"}, \"source\": \"10.77.0.4\"}\n",
+    "StandardOutputUrl": "",
+    "StandardErrorContent": "protocol test failed\nfailed to run commands: exit status 1",
+    "StandardErrorUrl": "",
+    "CloudWatchOutputConfig": {
+        "CloudWatchLogGroupName": "",
+        "CloudWatchOutputEnabled": false
+    }
+}

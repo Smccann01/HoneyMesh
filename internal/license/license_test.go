@@ -18,6 +18,22 @@ func TestExternalSignedLicenseCompatibility(t *testing.T) {
 	if err := VerifyLicense(document); err != nil {
 		t.Fatal(err)
 	}
+	tampered := *document
+	tampered.MaxNodes++
+	if err := VerifyLicense(&tampered); err == nil {
+		t.Fatal("modified node limit retained a valid signature")
+	}
+}
+
+func TestTrustedLicensePublicKeysAreValid(t *testing.T) {
+	if len(trustedPublicKeyPEMs) != 2 {
+		t.Fatalf("trusted signer count = %d, want 2", len(trustedPublicKeyPEMs))
+	}
+	for i, key := range trustedPublicKeyPEMs {
+		if _, err := parsePublicKey(key); err != nil {
+			t.Fatalf("trusted signer %d: %v", i, err)
+		}
+	}
 }
 
 func TestNormalizeTier(t *testing.T) {

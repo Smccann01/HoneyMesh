@@ -177,9 +177,9 @@ func updateTrustOnValidity(peers []string, valid bool) {
 		return
 	}
 	now := time.Now()
-	trustMu.Lock()
 	for _, p := range peers {
 		t := getOrCreateTrust(p)
+		trustMu.Lock()
 		applyDecay(t, now)
 		if valid {
 			t.Valid++
@@ -196,8 +196,8 @@ func updateTrustOnValidity(peers []string, valid bool) {
 		}
 		t.LastReport = now
 		persistPeerTrust(t)
+		trustMu.Unlock()
 	}
-	trustMu.Unlock()
 }
 
 func latencyScore(observed time.Time) float64 {

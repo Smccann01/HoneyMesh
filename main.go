@@ -26,7 +26,7 @@ import (
 	"honeymesh/internal/mesh"
 )
 
-const Version = "v2.3.6-rc1-Iron-Hive"
+const Version = "v2.3.6-rc2-Iron-Hive"
 
 func printStartupBanner() {
 	fmt.Println("\x1b[38;5;208m" +

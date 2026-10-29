@@ -1,0 +1,22 @@
+{
+    "CommandId": "99f5c3f4-3e62-4ae3-8350-e6c3e7078be6",
+    "InstanceId": "i-05e2e4c86591461e3",
+    "Comment": "HoneyMesh rc2 start a",
+    "DocumentName": "AWS-RunShellScript",
+    "DocumentVersion": "$DEFAULT",
+    "PluginName": "aws:runShellScript",
+    "ResponseCode": 0,
+    "ExecutionStartDateTime": "2026-10-29T16:10:40.220Z",
+    "ExecutionElapsedTime": "PT3.616S",
+    "ExecutionEndDateTime": "2026-10-29T16:10:43.220Z",
+    "Status": "Success",
+    "StatusDetails": "Success",
+    "StandardOutputContent": "Completed 1.4 KiB/1.4 KiB (32.5 KiB/s) with 1 file(s) remaining\rdownload: s3://honeymesh-236-rc2-protocol-amd64-te-artifactbucket-yammunoyfzxy/scripts/start-node.sh to ../../tmp/start-node.sh\nhealth_status=ok\nlicense_tier=pro\npremium_enabled=True\ntrusted_mesh_network_enabled=True\nUid:\t993\t993\t993\t993\nGid:\t993\t993\t993\t993\nCapEff:\t000000c000003400\nCapBnd:\t000000c000003400\nNoNewPrivs:\t1\n    prog/xdp id 82 name xdp_prog_func tag e891c2a44b75c392 jited load_time 122596399813 created_by_uid 993 btf_id 58 \nnode_started=a pid=2457 trust_bundle_sha256=2f1f92223bc24b21db002ae48c762d8b9c3652a3f813506ff37225a282070832\n",
+    "StandardOutputUrl": "",
+    "StandardErrorContent": "curl: (7) Failed to connect to 172.31.77.183:8443 after 0 ms: Could not connect to server\n",
+    "StandardErrorUrl": "",
+    "CloudWatchOutputConfig": {
+        "CloudWatchLogGroupName": "",
+        "CloudWatchOutputEnabled": false
+    }
+}

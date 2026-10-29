@@ -1,0 +1,225 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Temporary three-node AMD64 HoneyMesh protocol and port test
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  Purpose: Disposable protocol and port test; resources are deleted after evidence capture
+
+Parameters:
+  AmiParameter:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+
+Resources:
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Purpose
+          Value: honeymesh-federation-amd64-test
+
+  ArtifactBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArtifactBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RequireTLS
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt ArtifactBucket.Arn
+              - !Sub '${ArtifactBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  MeshSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Temporary HoneyMesh three-node mesh test
+      VpcId: !Ref VpcId
+      SecurityGroupIngress: []
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Purpose
+          Value: honeymesh-federation-amd64-test
+
+  MeshIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt MeshSecurityGroup.GroupId
+      SourceSecurityGroupId: !GetAtt MeshSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 9000
+      ToPort: 9000
+
+  MeshEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !GetAtt MeshSecurityGroup.GroupId
+      DestinationSecurityGroupId: !GetAtt MeshSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 9000
+      ToPort: 9000
+
+  TestRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: ReadTestArtifactsAndPublishPublicCA
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${ArtifactBucket.Arn}/*'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${ArtifactBucket.Arn}/certs/*'
+      Tags:
+        - Key: Purpose
+          Value: honeymesh-federation-amd64-test
+
+  TestInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref TestRole
+
+  NodeA:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiParameter
+      InstanceType: t3.small
+      IamInstanceProfile: !Ref TestInstanceProfile
+      CreditSpecification:
+        CPUCredits: standard
+      MetadataOptions:
+        HttpTokens: required
+        HttpEndpoint: enabled
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 12
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          SubnetId: !Ref SubnetId
+          GroupSet:
+            - !Ref MeshSecurityGroup
+          AssociatePublicIpAddress: true
+          DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: honeymesh-federation-amd64-a
+        - Key: Purpose
+          Value: honeymesh-federation-amd64-test
+
+  NodeB:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiParameter
+      InstanceType: t3.small
+      IamInstanceProfile: !Ref TestInstanceProfile
+      CreditSpecification:
+        CPUCredits: standard
+      MetadataOptions:
+        HttpTokens: required
+        HttpEndpoint: enabled
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 12
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          SubnetId: !Ref SubnetId
+          GroupSet:
+            - !Ref MeshSecurityGroup
+          AssociatePublicIpAddress: true
+          DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: honeymesh-federation-amd64-b
+        - Key: Purpose
+          Value: honeymesh-federation-amd64-test
+
+  NodeC:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiParameter
+      InstanceType: t3.small
+      IamInstanceProfile: !Ref TestInstanceProfile
+      CreditSpecification:
+        CPUCredits: standard
+      MetadataOptions:
+        HttpTokens: required
+        HttpEndpoint: enabled
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 12
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          SubnetId: !Ref SubnetId
+          GroupSet:
+            - !Ref MeshSecurityGroup
+          AssociatePublicIpAddress: true
+          DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: honeymesh-federation-amd64-c
+        - Key: Purpose
+          Value: honeymesh-federation-amd64-test
+
+Outputs:
+  BucketName:
+    Description: Private temporary artifact bucket
+    Value: !Ref ArtifactBucket
+  NodeAId:
+    Description: First AMD64 HoneyMesh instance
+    Value: !Ref NodeA
+  NodeBId:
+    Description: Second AMD64 HoneyMesh instance
+    Value: !Ref NodeB
+  NodeCId:
+    Description: Third AMD64 HoneyMesh instance
+    Value: !Ref NodeC

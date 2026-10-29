@@ -1,0 +1,22 @@
+{
+    "CommandId": "b58fbf81-8299-423a-b3e9-8264c0c3e33a",
+    "InstanceId": "i-05e2e4c86591461e3",
+    "Comment": "HoneyMesh rc2 fresh ban after probe harness fix",
+    "DocumentName": "AWS-RunShellScript",
+    "DocumentVersion": "$DEFAULT",
+    "PluginName": "aws:runShellScript",
+    "ResponseCode": 0,
+    "ExecutionStartDateTime": "2026-10-29T16:14:43.799Z",
+    "ExecutionElapsedTime": "PT0.08S",
+    "ExecutionEndDateTime": "2026-10-29T16:14:43.799Z",
+    "Status": "Success",
+    "StatusDetails": "Success",
+    "StandardOutputContent": "admin_ban_http=200\nban_injected_ip=10.77.0.4\n",
+    "StandardOutputUrl": "",
+    "StandardErrorContent": "",
+    "StandardErrorUrl": "",
+    "CloudWatchOutputConfig": {
+        "CloudWatchLogGroupName": "",
+        "CloudWatchOutputEnabled": false
+    }
+}

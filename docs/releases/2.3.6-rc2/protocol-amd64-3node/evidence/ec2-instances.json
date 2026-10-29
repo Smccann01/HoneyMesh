@@ -1,0 +1,26 @@
+[
+    {
+        "InstanceId": "i-05e2e4c86591461e3",
+        "InstanceType": "t3.small",
+        "Architecture": "x86_64",
+        "PrivateIpAddress": "172.31.77.183",
+        "State": "running",
+        "ImageId": "ami-041607313c6a2a618"
+    },
+    {
+        "InstanceId": "i-03cd327bb2233c409",
+        "InstanceType": "t3.small",
+        "Architecture": "x86_64",
+        "PrivateIpAddress": "172.31.78.211",
+        "State": "running",
+        "ImageId": "ami-041607313c6a2a618"
+    },
+    {
+        "InstanceId": "i-0f50062b8be3acd9c",
+        "InstanceType": "t3.small",
+        "Architecture": "x86_64",
+        "PrivateIpAddress": "172.31.72.83",
+        "State": "running",
+        "ImageId": "ami-041607313c6a2a618"
+    }
+]

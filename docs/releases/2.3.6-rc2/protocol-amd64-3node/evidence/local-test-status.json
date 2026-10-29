@@ -1,0 +1,27 @@
+[
+  {
+    "name": "keygen-tests",
+    "command": "go test -race -count=1 ./...",
+    "exit_code": 0
+  },
+  {
+    "name": "honeymesh-tests",
+    "command": "go test -race -count=1 ./...",
+    "exit_code": 0
+  },
+  {
+    "name": "license-compatibility",
+    "command": "go test -count=1 ./internal/license",
+    "exit_code": 0
+  },
+  {
+    "name": "honeymesh-vet",
+    "command": "go vet ./...",
+    "exit_code": 0
+  },
+  {
+    "name": "keygen-vet",
+    "command": "go vet ./...",
+    "exit_code": 0
+  }
+]

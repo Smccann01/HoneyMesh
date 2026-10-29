@@ -22,11 +22,13 @@ type LicenseFile struct {
 
 // VerifySignature is a placeholder for license signature verification.
 func VerifySignature(data []byte, sig []byte) bool {
-	pub, err := parsePublicKey()
-	if err != nil {
-		return false
+	for _, pemText := range trustedPublicKeyPEMs {
+		pub, err := parsePublicKey(pemText)
+		if err == nil && ed25519.Verify(pub, data, sig) {
+			return true
+		}
 	}
-	return ed25519.Verify(pub, data, sig)
+	return false
 }
 
 // Load parses license file and extracts max nodes.
@@ -54,11 +56,7 @@ func VerifyLicense(lf *LicenseFile) error {
 	if err != nil {
 		return fmt.Errorf("invalid signature encoding")
 	}
-	pub, err := parsePublicKey()
-	if err != nil {
-		return err
-	}
-	if !ed25519.Verify(pub, []byte(payload), sig) {
+	if !VerifySignature([]byte(payload), sig) {
 		return fmt.Errorf("invalid signature")
 	}
 	return nil
@@ -69,8 +67,8 @@ func buildLicensePayload(lf *LicenseFile) string {
 	return fmt.Sprintf("%s|%s|%d|%s", lf.ClusterID, lf.ExpiresAt.Format(time.RFC3339), lf.MaxNodes, tier)
 }
 
-func parsePublicKey() (ed25519.PublicKey, error) {
-	block, _ := pem.Decode([]byte(publicKeyPEM))
+func parsePublicKey(pemText string) (ed25519.PublicKey, error) {
+	block, _ := pem.Decode([]byte(pemText))
 	if block == nil {
 		return nil, fmt.Errorf("invalid public key pem")
 	}

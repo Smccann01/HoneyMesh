@@ -1,0 +1,18 @@
+{
+  "checked_at_utc": "2026-10-29T16:18:43.346703+00:00",
+  "stack": {
+    "exit_code": 254,
+    "stdout": "",
+    "stderr": "aws: [ERROR]: An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id honeymesh-236-rc2-protocol-amd64-test does not exist"
+  },
+  "instances": {
+    "exit_code": 0,
+    "stdout": "[\n    {\n        \"InstanceId\": \"i-05e2e4c86591461e3\",\n        \"State\": \"terminated\"\n    },\n    {\n        \"InstanceId\": \"i-03cd327bb2233c409\",\n        \"State\": \"terminated\"\n    },\n    {\n        \"InstanceId\": \"i-0f50062b8be3acd9c\",\n        \"State\": \"terminated\"\n    }\n]",
+    "stderr": ""
+  },
+  "bucket": {
+    "exit_code": 254,
+    "stdout": "",
+    "stderr": "aws: [ERROR]: An error occurred (404) when calling the HeadBucket operation: Not Found"
+  }
+}

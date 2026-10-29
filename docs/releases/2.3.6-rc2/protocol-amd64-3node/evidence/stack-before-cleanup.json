@@ -1,0 +1,26 @@
+{
+    "StackName": "honeymesh-236-rc2-protocol-amd64-test",
+    "StackStatus": "CREATE_COMPLETE",
+    "Outputs": [
+        {
+            "OutputKey": "BucketName",
+            "OutputValue": "honeymesh-236-rc2-protocol-amd64-te-artifactbucket-yammunoyfzxy",
+            "Description": "Private temporary artifact bucket"
+        },
+        {
+            "OutputKey": "NodeAId",
+            "OutputValue": "i-05e2e4c86591461e3",
+            "Description": "First AMD64 HoneyMesh instance"
+        },
+        {
+            "OutputKey": "NodeBId",
+            "OutputValue": "i-03cd327bb2233c409",
+            "Description": "Second AMD64 HoneyMesh instance"
+        },
+        {
+            "OutputKey": "NodeCId",
+            "OutputValue": "i-0f50062b8be3acd9c",
+            "Description": "Third AMD64 HoneyMesh instance"
+        }
+    ]
+}

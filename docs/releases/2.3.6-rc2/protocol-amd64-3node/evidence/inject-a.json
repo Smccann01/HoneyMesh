@@ -1,0 +1,22 @@
+{
+    "CommandId": "bbf6c346-de7e-4083-a9be-ca2bfac1e295",
+    "InstanceId": "i-05e2e4c86591461e3",
+    "Comment": "HoneyMesh rc2 ban injection",
+    "DocumentName": "AWS-RunShellScript",
+    "DocumentVersion": "$DEFAULT",
+    "PluginName": "aws:runShellScript",
+    "ResponseCode": 0,
+    "ExecutionStartDateTime": "2026-10-29T16:12:01.963Z",
+    "ExecutionElapsedTime": "PT0.814S",
+    "ExecutionEndDateTime": "2026-10-29T16:12:01.963Z",
+    "Status": "Success",
+    "StatusDetails": "Success",
+    "StandardOutputContent": "Completed 797 Bytes/797 Bytes (20.8 KiB/s) with 1 file(s) remaining\rdownload: s3://honeymesh-236-rc2-protocol-amd64-te-artifactbucket-yammunoyfzxy/scripts/inject-ban.sh to ../../tmp/inject-ban.sh\nadmin_ban_http=200\nban_injected_ip=10.77.0.4\n",
+    "StandardOutputUrl": "",
+    "StandardErrorContent": "",
+    "StandardErrorUrl": "",
+    "CloudWatchOutputConfig": {
+        "CloudWatchLogGroupName": "",
+        "CloudWatchOutputEnabled": false
+    }
+}
