@@ -19,3 +19,4 @@ cluster.id
 *.deb
 *.rpm
 *.log
+__pycache__/

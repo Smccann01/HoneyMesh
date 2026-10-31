@@ -162,6 +162,33 @@ fi
 POSTINST
   chmod 0755 "$stage/DEBIAN/postinst"
 
+  cat > "$stage/DEBIAN/prerm" <<'PRERM'
+#!/bin/sh
+set -e
+if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
+  if [ -d /run/systemd/system ]; then
+    if systemctl is-active --quiet honeymesh.service; then
+      systemctl stop honeymesh.service
+    fi
+    systemctl disable honeymesh.service >/dev/null 2>&1 || true
+  fi
+  if pgrep -x honeymesh >/dev/null 2>&1; then
+    echo 'HoneyMesh is still running; stop the manual process before removing its binary.' >&2
+    exit 1
+  fi
+fi
+PRERM
+  chmod 0755 "$stage/DEBIAN/prerm"
+
+  cat > "$stage/DEBIAN/postrm" <<'POSTRM'
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+fi
+POSTRM
+  chmod 0755 "$stage/DEBIAN/postrm"
+
   if has_cmd dpkg-deb; then
     echo "[pack] $deb_out"
     dpkg-deb --build "$stage" "$deb_out" >/dev/null
@@ -296,6 +323,25 @@ $(cat "$pre")
 /usr/share/honeymesh/setup-service-state.sh
 runuser -u honeymesh -- /usr/bin/honeymesh -config /etc/honeymesh/honeymesh.json -state-dir /var/lib/honeymesh -migrate-state
 /usr/share/honeymesh/activate-service.sh
+
+%preun -p /bin/sh
+if [ "\$1" -eq 0 ]; then
+  if [ -d /run/systemd/system ]; then
+    if systemctl is-active --quiet honeymesh.service; then
+      systemctl stop honeymesh.service || exit 1
+    fi
+    systemctl disable honeymesh.service >/dev/null 2>&1 || true
+  fi
+  if pgrep -x honeymesh >/dev/null 2>&1; then
+    echo 'HoneyMesh is still running; stop the manual process before removing its binary.' >&2
+    exit 1
+  fi
+fi
+
+%postun -p /bin/sh
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+fi
 
 %files
 /usr/bin/honeymesh
