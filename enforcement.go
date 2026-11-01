@@ -99,55 +99,15 @@ func ipv4BPFKey(ip net.IP) [4]byte {
 // ─────────────────────────────────────────────
 
 func banIP(ipStr string) {
-	ip := net.ParseIP(ipStr)
-	if ip == nil {
-		return
-	}
-
-	// IPv4
-	if ip4 := ip.To4(); ip4 != nil {
-		if bpfObjs.BanMap == nil {
-			return
-		}
-		key := ipv4BPFKey(ip4)
-		if err := bpfObjs.BanMap.Put(key, uint8(1)); err != nil {
-			log.Printf("[BAN] IPv4 insert failed for %s: %v", ipStr, err)
-		}
-		return
-	}
-
-	// IPv6
-	var key [16]byte
-	copy(key[:], ip.To16())
-	if bpfObjs.BanMapV6 == nil {
-		return
-	}
-	if err := bpfObjs.BanMapV6.Put(key, uint8(1)); err != nil {
-		log.Printf("[BAN] IPv6 insert failed for %s: %v", ipStr, err)
+	if err := (ueeKernelAdapter{}).Apply(ipStr); err != nil {
+		log.Printf("[BAN] insert failed for %s: %v", ipStr, err)
 	}
 }
 
 func unbanIP(ipStr string) {
-	ip := net.ParseIP(ipStr)
-	if ip == nil {
-		return
+	if err := (ueeKernelAdapter{}).Remove(ipStr); err != nil {
+		log.Printf("[BAN] release failed for %s: %v", ipStr, err)
 	}
-
-	if ip4 := ip.To4(); ip4 != nil {
-		if bpfObjs.BanMap == nil {
-			return
-		}
-		key := ipv4BPFKey(ip4)
-		_ = bpfObjs.BanMap.Delete(key)
-		return
-	}
-
-	var key [16]byte
-	copy(key[:], ip.To16())
-	if bpfObjs.BanMapV6 == nil {
-		return
-	}
-	_ = bpfObjs.BanMapV6.Delete(key)
 }
 
 func applyRemoteBanKernelOnly(ip string) {

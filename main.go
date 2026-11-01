@@ -225,6 +225,15 @@ func main() {
 	log.Println("[BOOT]⬡ Loading bans from DB")
 	loadBansFromDB()
 	log.Println("[BOOT]⬡ Ban load complete")
+	if err := startUEE(); err != nil {
+		log.Fatalf("[BOOT] Unified enforcement initialization failed: %v", err)
+	}
+	banMutex.Lock()
+	if err := refreshLegacyBanView(time.Now()); err != nil {
+		banMutex.Unlock()
+		log.Fatalf("[BOOT] Unified enforcement view failed: %v", err)
+	}
+	banMutex.Unlock()
 	log.Println("[BOOT]⬡ Loading trust store")
 	initTrustStore()
 	log.Println("[BOOT]⬡ Trust store ready")

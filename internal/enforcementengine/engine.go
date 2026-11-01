@@ -351,6 +351,38 @@ func (e *Engine) ReconcileAll(now time.Time) error {
 	return e.reconcileAllLocked(now)
 }
 
+// RetryFailed revisits only addresses whose last kernel operation failed.
+// Routine expiry ticks avoid rewriting every active map entry and audit row.
+func (e *Engine) RetryFailed(now time.Time) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rows, err := e.db.Query(`SELECT ip FROM enforcement_ip_state WHERE last_error<>'' ORDER BY ip`)
+	if err != nil {
+		return err
+	}
+	var ips []string
+	for rows.Next() {
+		var ip string
+		if err := rows.Scan(&ip); err != nil {
+			rows.Close()
+			return err
+		}
+		ips = append(ips, ip)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, ip := range ips {
+		if _, err := e.reconcileLocked(ip, now); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", ip, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
 // SetEnabled reconciles every stored justification when entering or leaving
 // enforcement. Grants survive TEST mode and are reconsidered on ENFORCE.
 func (e *Engine) SetEnabled(enabled bool, now time.Time) error {
@@ -471,6 +503,35 @@ func (e *Engine) Grants(raw string, now time.Time) ([]Grant, error) {
 		}
 		return grants[i].Owner.ID < grants[j].Owner.ID
 	})
+	return grants, rows.Err()
+}
+
+// GrantsByKind lists active grants for lifecycle reconciliation. Callers may
+// remove each owner without disturbing independent justifications.
+func (e *Engine) GrantsByKind(kind banownership.Kind, now time.Time) ([]Grant, error) {
+	if kindLimit(kind) == 0 {
+		return nil, errors.New("invalid enforcement owner kind")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rows, err := e.db.Query(`SELECT ip,owner_id,expires_at_ns,reason,policy_version,evidence_refs_json FROM enforcement_grants WHERE owner_kind=? AND expires_at_ns>?`, kind, now.UnixNano())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var grants []Grant
+	for rows.Next() {
+		var ip, id, reason, policyVersion, refsJSON string
+		var exp int64
+		if err := rows.Scan(&ip, &id, &exp, &reason, &policyVersion, &refsJSON); err != nil {
+			return nil, err
+		}
+		var refs []string
+		if err := json.Unmarshal([]byte(refsJSON), &refs); err != nil {
+			return nil, err
+		}
+		grants = append(grants, Grant{IP: ip, Owner: banownership.Owner{Kind: kind, ID: id}, ExpiresAt: time.Unix(0, exp), Reason: reason, PolicyVersion: policyVersion, EvidenceRefs: refs})
+	}
 	return grants, rows.Err()
 }
 

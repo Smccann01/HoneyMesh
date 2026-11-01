@@ -331,11 +331,20 @@ func SetMode(m ModeType) error {
 	banMutex.Lock()
 	defer banMutex.Unlock()
 	from := Mode()
-	if err := reconcileLegacyBansForMode(from, m); err != nil {
+	var err error
+	if liveUEE != nil {
+		err = liveUEE.SetEnabled(m != ModeTest, time.Now())
+	} else {
+		err = reconcileLegacyBansForMode(from, m)
+	}
+	if err != nil {
 		return err
 	}
 	ModeMu.Lock()
 	GlobalMode = m
 	ModeMu.Unlock()
+	if liveUEE != nil {
+		return refreshLegacyBanView(time.Now())
+	}
 	return nil
 }

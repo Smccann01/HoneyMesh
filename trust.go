@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"log"
 	"math"
 	"strings"
@@ -287,7 +288,7 @@ func handleRemoteAllowReport(peer, ip, reason string, observed time.Time, ttl ti
 		log.Printf("[MESH][BTL] ignore allow from non-authoritative peer=%s ip=%s", peer, ip)
 		return
 	}
-	allowIP(ip, reason, ttl, false)
+	_ = allowIP(ip, reason, ttl, false)
 	updateTrustOnValidity([]string{peer}, true)
 }
 
@@ -356,6 +357,10 @@ func applyRemoteBan(ip, reason string, peers []string, ja4 string, ja3 string) {
 }
 
 func applyRemoteBanWithTTL(ip, reason string, peers []string, ja4 string, ja3 string, ttl time.Duration, category string) {
+	applyRemoteBanWithIdentity(ip, reason, peers, ja4, ja3, ttl, category, "")
+}
+
+func applyRemoteBanWithIdentity(ip, reason string, peers []string, ja4 string, ja3 string, ttl time.Duration, category, originID string) {
 	ip = normalizeIPKey(ip)
 	if ip == "" {
 		return
@@ -371,6 +376,16 @@ func applyRemoteBanWithTTL(ip, reason string, peers []string, ja4 string, ja3 st
 		return
 	}
 	exp := time.Now().Add(ttl)
+	effectiveExp := exp
+	if liveUEE != nil {
+		decision, err := ueeRemoteGrant(ip, category, originID, reason, peers, exp)
+		if err != nil {
+			banMutex.Unlock()
+			log.Printf("[UEE] remote grant rejected ip=%s category=%s: %v", ip, category, err)
+			return
+		}
+		effectiveExp = decision.ExpiresAt
+	}
 	remoteBanMu.Lock()
 	remoteBanCache[ip] = exp
 	if remoteBanSources == nil {
@@ -390,7 +405,7 @@ func applyRemoteBanWithTTL(ip, reason string, peers []string, ja4 string, ja3 st
 		}
 	}
 	remoteBanMu.Unlock()
-	banExpirations[ip] = exp
+	banExpirations[ip] = effectiveExp
 	banMetaMu.Lock()
 	banMeta[ip] = BanMeta{
 		JA4:      normalizeJA4(ja4),
@@ -399,7 +414,9 @@ func applyRemoteBanWithTTL(ip, reason string, peers []string, ja4 string, ja3 st
 		Category: category,
 	}
 	banMetaMu.Unlock()
-	applyRemoteBanKernelOnly(ip)
+	if liveUEE == nil {
+		applyRemoteBanKernelOnly(ip)
+	}
 	banMutex.Unlock()
 	if ja4 != "" {
 		addJA4Blacklist(ja4, ttl)
@@ -413,14 +430,40 @@ func applyRemoteBanWithTTL(ip, reason string, peers []string, ja4 string, ja3 st
 	log.Printf("[MESH][BTL] remote ban applied ip=%s reason=%s", ip, reason)
 }
 
-func allowIP(ip, reason string, ttl time.Duration, broadcast bool) {
+func allowIP(ip, reason string, ttl time.Duration, broadcast bool) error {
 	ip = normalizeIPKey(ip)
 	if strings.TrimSpace(ip) == "" {
 		log.Printf("[MESH][BTL] allow override ignored (empty ip)")
-		return
+		return errors.New("empty source IP")
 	}
 	if ttl <= 0 {
 		ttl = defaultAllowTTL
+	}
+	if liveUEE != nil {
+		if strings.TrimSpace(reason) == "" {
+			reason = "operator allow"
+		}
+		actor := "trusted-mesh"
+		if broadcast {
+			actor = "local-admin"
+		}
+		if _, err := liveUEE.SetOverride(ip, actor, reason, ttl, time.Now()); err != nil {
+			return err
+		}
+		banMutex.Lock()
+		err := refreshLegacyBanView(time.Now())
+		banMutex.Unlock()
+		if err != nil {
+			return err
+		}
+		remoteAllowMu.Lock()
+		remoteAllowCache[ip] = time.Now().Add(ttl)
+		remoteAllowMu.Unlock()
+		if broadcast && scp != nil {
+			scp.BroadcastAllow(ip, reason, ttl)
+		}
+		broadcastBans()
+		return nil
 	}
 	exp := time.Now().Add(ttl)
 	remoteAllowMu.Lock()
@@ -464,6 +507,7 @@ func allowIP(ip, reason string, ttl time.Duration, broadcast bool) {
 	}
 
 	log.Printf("[MESH][BTL] allow override applied ip=%s reason=%s removed_from_memory=%v", ip, reason, removed)
+	return nil
 }
 
 func isLocalAuthoritative() bool {

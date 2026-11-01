@@ -782,7 +782,7 @@ func pullExchangeFeed() error {
 		if publisher != "" {
 			source = source + "/" + publisher
 		}
-		applyRemoteBanWithTTL(
+		applyRemoteBanWithIdentity(
 			record.AttackerIP,
 			reason,
 			[]string{source},
@@ -790,6 +790,7 @@ func pullExchangeFeed() error {
 			record.JA3Legacy,
 			ttl,
 			"NETTOOLS_EXCHANGE",
+			record.ID,
 		)
 		rememberExchangeFeedRecord(record.ID)
 	}

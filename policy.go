@@ -91,5 +91,5 @@ func policyBan(
 		return
 	}
 
-	triggerBan(ip, targetIP, target, service, category, reason, entropy, severity, iface, duration)
+	_ = triggerBan(ip, targetIP, target, service, category, reason, entropy, severity, iface, duration)
 }

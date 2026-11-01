@@ -250,10 +250,10 @@ func recordTrapHit(ip string) bool {
 // BAN ORCHESTRATION
 // ─────────────────────────────────────────────
 
-func triggerBan(ip, targetIP, target, service, category, reason string, entropy float64, severity int, iface string, duration time.Duration) {
+func triggerBan(ip, targetIP, target, service, category, reason string, entropy float64, severity int, iface string, duration time.Duration) error {
 	ip = normalizeIPKey(ip)
 	if ip == "" || isWhitelisted(ip) {
-		return
+		return nil
 	}
 
 	exp := time.Now().Add(duration)
@@ -276,15 +276,27 @@ func triggerBan(ip, targetIP, target, service, category, reason string, entropy 
 	// A mode transition may have happened after policyBan checked Mode().
 	if Mode() == ModeTest {
 		banMutex.Unlock()
-		return
+		return nil
+	}
+	if liveUEE != nil {
+		decision, err := ueeLocalGrant(ip, category, reason, exp)
+		if err != nil {
+			banMutex.Unlock()
+			log.Printf("[UEE] local grant failed ip=%s category=%s: %v", ip, category, err)
+			return err
+		}
+		exp = decision.ExpiresAt
+	} else {
+		banIP(ip)
 	}
 	banExpirations[ip] = exp
 	banMetaMu.Lock()
 	banMeta[ip] = meta
 	banMetaMu.Unlock()
-	banIP(ip)
 	banMutex.Unlock()
-	persistBan(ip, exp)
+	if liveUEE == nil {
+		persistBan(ip, exp)
+	}
 
 	if meta.JA4 != "" {
 		log.Printf("[BAN] %s blocked (%s) reason=%s ja4=%s ja3=%s", ip, category, reason, meta.JA4, meta.JA3)
@@ -312,11 +324,12 @@ func triggerBan(ip, targetIP, target, service, category, reason string, entropy 
 		})
 		if err != nil {
 			log.Printf("[MESH] Skipping trusted network publish ip=%s err=%v", ip, err)
-			return
+			return nil
 		}
 		go scp.BroadcastBan(signal)
 	}
 	go publishNetToolsBan(ip, targetIP, target, service, category, reason, meta, duration)
+	return nil
 }
 
 // ─────────────────────────────────────────────
@@ -439,6 +452,24 @@ func cleanupBans() {
 	changed := false
 
 	banMutex.Lock()
+	if liveUEE != nil {
+		if err := liveUEE.Sweep(now); err != nil {
+			log.Printf("[UEE] expiry reconcile failed: %v", err)
+		}
+		if err := liveUEE.RetryFailed(now); err != nil {
+			log.Printf("[UEE] retry reconcile failed: %v", err)
+		}
+		if err := refreshLegacyBanView(now); err != nil {
+			log.Printf("[UEE] compatibility view refresh failed: %v", err)
+		} else {
+			changed = true
+		}
+		banMutex.Unlock()
+		if changed {
+			broadcastBans()
+		}
+		return
+	}
 	for ip, exp := range banExpirations {
 		if !now.Before(exp) {
 			unbanIP(ip)
