@@ -455,13 +455,17 @@ func (e *Engine) Grants(raw string, now time.Time) ([]Grant, error) {
 func (e *Engine) Snapshot(now time.Time) ([]SnapshotEntry, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	rows, err := e.db.Query(`SELECT g.ip,MAX(g.expires_at_ns),COUNT(*),
-		COALESCE(s.kernel_applied,0),COALESCE(s.last_error,''),COALESCE(o.expires_at_ns,0)
-		FROM enforcement_grants g
-		LEFT JOIN enforcement_ip_state s ON s.ip=g.ip
-		LEFT JOIN enforcement_overrides o ON o.ip=g.ip AND o.expires_at_ns>?
-		WHERE g.expires_at_ns>?
-		GROUP BY g.ip ORDER BY g.ip`, now.UnixNano(), now.UnixNano())
+	rows, err := e.db.Query(`WITH active AS (
+		SELECT ip,MAX(expires_at_ns) AS expires_at_ns,COUNT(*) AS owners
+		FROM enforcement_grants WHERE expires_at_ns>? GROUP BY ip
+	)
+	SELECT s.ip,COALESCE(a.expires_at_ns,0),COALESCE(a.owners,0),
+		s.kernel_applied,s.last_error,COALESCE(o.expires_at_ns,0)
+		FROM enforcement_ip_state s
+		LEFT JOIN active a ON a.ip=s.ip
+		LEFT JOIN enforcement_overrides o ON o.ip=s.ip AND o.expires_at_ns>?
+		WHERE a.owners>0 OR s.kernel_applied=1 OR s.last_error<>'' OR o.ip IS NOT NULL
+		ORDER BY s.ip`, now.UnixNano(), now.UnixNano())
 	if err != nil {
 		return nil, err
 	}
@@ -474,7 +478,9 @@ func (e *Engine) Snapshot(now time.Time) ([]SnapshotEntry, error) {
 		if err := rows.Scan(&entry.IP, &expiry, &entry.Owners, &applied, &entry.LastError, &overrideExpiry); err != nil {
 			return nil, err
 		}
-		entry.ExpiresAt = time.Unix(0, expiry)
+		if expiry > 0 {
+			entry.ExpiresAt = time.Unix(0, expiry)
+		}
 		entry.KernelApplied = applied != 0
 		if overrideExpiry > 0 {
 			entry.OverrideExpiresAt = time.Unix(0, overrideExpiry)

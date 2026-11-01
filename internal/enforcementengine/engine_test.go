@@ -140,6 +140,10 @@ func TestKernelFailureKeepsDesiredStateForRetry(t *testing.T) {
 	if err := db.QueryRow(`SELECT result,reconcile_status,operation FROM enforcement_decision_audit ORDER BY id DESC LIMIT 1`).Scan(&result, &reconcileStatus, &operation); err != nil || result != "error" || reconcileStatus != "retry" || operation != "remove" {
 		t.Fatalf("failed removal audit missing: %q %q %q err=%v", result, reconcileStatus, operation, err)
 	}
+	snapshot, err := restarted.Snapshot(now)
+	if err != nil || len(snapshot) != 1 || snapshot[0].Owners != 0 || !snapshot[0].KernelApplied || snapshot[0].LastError == "" {
+		t.Fatalf("failed removal missing from operator view: snapshot=%+v err=%v", snapshot, err)
+	}
 	kernel.failRemove = false
 	if err := restarted.ReconcileAll(now); err != nil || kernel.active["192.0.2.8"] {
 		t.Fatalf("failed removal was not retried: %v active=%v", err, kernel.active)
