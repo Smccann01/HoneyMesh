@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -73,6 +74,21 @@ func New(db *sql.DB, kernel Kernel) (*Engine, error) {
 		effective_expires_ns INTEGER NOT NULL DEFAULT 0,
 		last_error TEXT NOT NULL DEFAULT ''
 	);
+	CREATE TABLE IF NOT EXISTS enforcement_overrides (
+		ip TEXT PRIMARY KEY,
+		actor TEXT NOT NULL,
+		reason TEXT NOT NULL,
+		expires_at_ns INTEGER NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS enforcement_override_audit (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		ip TEXT NOT NULL,
+		actor TEXT NOT NULL,
+		reason TEXT NOT NULL,
+		expires_at_ns INTEGER NOT NULL,
+		action TEXT NOT NULL,
+		at_ns INTEGER NOT NULL
+	);
 	CREATE TABLE IF NOT EXISTS enforcement_decision_audit (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		ip TEXT NOT NULL,
@@ -86,7 +102,8 @@ func New(db *sql.DB, kernel Kernel) (*Engine, error) {
 		operation TEXT NOT NULL,
 		result TEXT NOT NULL,
 		reconcile_status TEXT NOT NULL,
-		kernel_error TEXT NOT NULL DEFAULT ''
+		kernel_error TEXT NOT NULL DEFAULT '',
+		override_active INTEGER NOT NULL DEFAULT 0
 	);
 	CREATE TABLE IF NOT EXISTS enforcement_migrations (
 		name TEXT PRIMARY KEY,
@@ -99,6 +116,7 @@ func New(db *sql.DB, kernel Kernel) (*Engine, error) {
 		{"enforcement_grants", "policy_version", "TEXT NOT NULL DEFAULT ''"},
 		{"enforcement_grants", "evidence_refs_json", "TEXT NOT NULL DEFAULT '[]'"},
 		{"enforcement_ip_state", "effective_expires_ns", "INTEGER NOT NULL DEFAULT 0"},
+		{"enforcement_decision_audit", "override_active", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := ensureColumn(db, column.table, column.name, column.definition); err != nil {
 			return nil, err
@@ -239,6 +257,74 @@ func (e *Engine) Remove(ipRaw string, owner banownership.Owner, now time.Time) (
 	return e.reconcileLocked(ip, now)
 }
 
+// SetOverride temporarily suppresses effective enforcement for one exact
+// source. Grants remain intact and are reconsidered when the override expires.
+func (e *Engine) SetOverride(ipRaw, actor, reason string, ttl time.Duration, now time.Time) (banownership.Decision, error) {
+	ip, err := canonicalIP(ipRaw)
+	if err != nil || strings.TrimSpace(actor) == "" || len(actor) > 128 || strings.ContainsAny(actor, "\r\n") || strings.TrimSpace(reason) == "" || len(reason) > 300 || strings.ContainsAny(reason, "\r\n") || ttl < 30*time.Second || ttl > 24*time.Hour {
+		return banownership.Decision{}, errors.New("invalid enforcement override")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	expires := now.Add(ttl).UnixNano()
+	tx, err := e.db.Begin()
+	if err != nil {
+		return banownership.Decision{}, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO enforcement_overrides (ip,actor,reason,expires_at_ns) VALUES (?,?,?,?)
+		ON CONFLICT(ip) DO UPDATE SET actor=excluded.actor,reason=excluded.reason,expires_at_ns=excluded.expires_at_ns`,
+		ip, actor, reason, expires); err != nil {
+		return banownership.Decision{}, err
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO enforcement_ip_state (ip) VALUES (?)`, ip); err != nil {
+		return banownership.Decision{}, err
+	}
+	if _, err := tx.Exec(`INSERT INTO enforcement_override_audit (ip,actor,reason,expires_at_ns,action,at_ns) VALUES (?,?,?,?,'set',?)`, ip, actor, reason, expires, now.UnixNano()); err != nil {
+		return banownership.Decision{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return banownership.Decision{}, err
+	}
+	return e.reconcileLocked(ip, now)
+}
+
+// ClearOverride restores ordinary grant evaluation for one source.
+func (e *Engine) ClearOverride(ipRaw, actor string, now time.Time) (banownership.Decision, error) {
+	ip, err := canonicalIP(ipRaw)
+	if err != nil || strings.TrimSpace(actor) == "" || len(actor) > 128 || strings.ContainsAny(actor, "\r\n") {
+		return banownership.Decision{}, errors.New("invalid enforcement override actor or source")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	tx, err := e.db.Begin()
+	if err != nil {
+		return banownership.Decision{}, err
+	}
+	defer tx.Rollback()
+	var reason string
+	var expires int64
+	err = tx.QueryRow(`SELECT reason,expires_at_ns FROM enforcement_overrides WHERE ip=?`, ip).Scan(&reason, &expires)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return banownership.Decision{}, err
+	}
+	if _, err := tx.Exec(`DELETE FROM enforcement_overrides WHERE ip=?`, ip); err != nil {
+		return banownership.Decision{}, err
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO enforcement_ip_state (ip) VALUES (?)`, ip); err != nil {
+		return banownership.Decision{}, err
+	}
+	if reason != "" {
+		if _, err := tx.Exec(`INSERT INTO enforcement_override_audit (ip,actor,reason,expires_at_ns,action,at_ns) VALUES (?,?,?,?,'clear',?)`, ip, actor, reason, expires, now.UnixNano()); err != nil {
+			return banownership.Decision{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return banownership.Decision{}, err
+	}
+	return e.reconcileLocked(ip, now)
+}
+
 // ReconcileAll is required after the BPF objects are loaded at startup. It
 // also retries operations that failed after desired state was persisted.
 func (e *Engine) ReconcileAll(now time.Time) error {
@@ -275,7 +361,8 @@ func (e *Engine) ReconcileAll(now time.Time) error {
 func (e *Engine) Sweep(now time.Time) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	rows, err := e.db.Query(`SELECT DISTINCT ip FROM enforcement_grants WHERE expires_at_ns<=?`, now.UnixNano())
+	rows, err := e.db.Query(`SELECT ip FROM enforcement_grants WHERE expires_at_ns<=?
+		UNION SELECT ip FROM enforcement_overrides WHERE expires_at_ns<=?`, now.UnixNano(), now.UnixNano())
 	if err != nil {
 		return err
 	}
@@ -293,7 +380,18 @@ func (e *Engine) Sweep(now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if _, err := e.db.Exec(`DELETE FROM enforcement_grants WHERE expires_at_ns<=?`, now.UnixNano()); err != nil {
+	tx, err := e.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM enforcement_grants WHERE expires_at_ns<=?`, now.UnixNano()); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM enforcement_overrides WHERE expires_at_ns<=?`, now.UnixNano()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	var failures []error
@@ -371,6 +469,16 @@ func (e *Engine) reconcileLocked(ip string, now time.Time) (banownership.Decisio
 	if err != nil {
 		return decision, err
 	}
+	var overrideExpiry int64
+	overrideErr := e.db.QueryRow(`SELECT expires_at_ns FROM enforcement_overrides WHERE ip=? AND expires_at_ns>?`, ip, now.UnixNano()).Scan(&overrideExpiry)
+	if overrideErr != nil && !errors.Is(overrideErr, sql.ErrNoRows) {
+		return decision, overrideErr
+	}
+	overrideActive := overrideErr == nil
+	if overrideActive {
+		decision.Active = false
+		decision.ExpiresAt = time.Time{}
+	}
 	sort.Strings(ownerIDs)
 	var policyVersions []string
 	for version := range versions {
@@ -392,8 +500,8 @@ func (e *Engine) reconcileLocked(ip string, now time.Time) (banownership.Decisio
 		nextExpiry = decision.ExpiresAt.UnixNano()
 	}
 	journal, err := e.db.Exec(`INSERT INTO enforcement_decision_audit
-		(ip,at_ns,previous_active,next_active,previous_expires_ns,next_expires_ns,owner_ids_json,policy_versions_json,operation,result,reconcile_status)
-		VALUES (?,?,?,?,?,?,?,?,?,'pending','pending')`, ip, now.UnixNano(), previousActive, decision.Active, previousExpiry, nextExpiry, string(ownersJSON), string(versionsJSON), operation)
+		(ip,at_ns,previous_active,next_active,previous_expires_ns,next_expires_ns,owner_ids_json,policy_versions_json,operation,override_active,result,reconcile_status)
+		VALUES (?,?,?,?,?,?,?,?,?,?,'pending','pending')`, ip, now.UnixNano(), previousActive, decision.Active, previousExpiry, nextExpiry, string(ownersJSON), string(versionsJSON), operation, overrideActive)
 	if err != nil {
 		return decision, err
 	}
@@ -419,6 +527,8 @@ func (e *Engine) reconcileLocked(ip string, now time.Time) (banownership.Decisio
 	} else {
 		if decision.Active {
 			_, txErr = tx.Exec(`UPDATE enforcement_ip_state SET kernel_applied=1,effective_expires_ns=?,last_error='' WHERE ip=?`, decision.ExpiresAt.UnixNano(), ip)
+		} else if overrideActive {
+			_, txErr = tx.Exec(`UPDATE enforcement_ip_state SET kernel_applied=0,effective_expires_ns=0,last_error='' WHERE ip=?`, ip)
 		} else {
 			_, txErr = tx.Exec(`DELETE FROM enforcement_ip_state WHERE ip=?`, ip)
 		}

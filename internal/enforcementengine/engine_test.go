@@ -175,3 +175,70 @@ func TestExpiryOnlyRemovesExpiredOwner(t *testing.T) {
 		t.Fatalf("final expiry failed: %v active=%v", err, kernel.active)
 	}
 }
+
+func TestScopedOverrideSurvivesFeedRefreshAndExpires(t *testing.T) {
+	e, kernel, db := testEngine(t)
+	now := time.Now()
+	ip := "2001:db8::20"
+	local := banownership.Owner{Kind: banownership.Local, ID: "trap-80"}
+	remote := banownership.Owner{Kind: banownership.Exchange, ID: "signal-20"}
+	grant := func(owner banownership.Owner, ttl time.Duration) Grant {
+		return Grant{IP: ip, Owner: owner, ExpiresAt: now.Add(ttl), Reason: "controlled test", PolicyVersion: "rc4-test-1"}
+	}
+	if _, err := e.Put(grant(local, 10*time.Minute), now); err != nil || !kernel.active[ip] {
+		t.Fatalf("local grant failed: %v", err)
+	}
+	decision, err := e.SetOverride(ip, "operator-1", "incorrect lab block", time.Minute, now)
+	if err != nil || decision.Active || decision.Owners != 1 || kernel.active[ip] {
+		t.Fatalf("override failed: decision=%+v err=%v active=%v", decision, err, kernel.active[ip])
+	}
+	if _, err := e.Put(grant(remote, 5*time.Minute), now.Add(10*time.Second)); err != nil || kernel.active[ip] {
+		t.Fatalf("feed refresh bypassed override: %v active=%v", err, kernel.active[ip])
+	}
+	restarted, err := New(db, kernel)
+	if err != nil || restarted.ReconcileAll(now.Add(20*time.Second)) != nil || kernel.active[ip] {
+		t.Fatalf("restart bypassed override: %v active=%v", err, kernel.active[ip])
+	}
+	if err := restarted.Sweep(now.Add(61 * time.Second)); err != nil || !kernel.active[ip] {
+		t.Fatalf("override expiry did not restore grants: %v active=%v", err, kernel.active[ip])
+	}
+	grants, err := restarted.Grants(ip, now.Add(61*time.Second))
+	if err != nil || len(grants) != 2 {
+		t.Fatalf("override destroyed independent grants: %v %v", grants, err)
+	}
+	var overrideActive int
+	if err := db.QueryRow(`SELECT override_active FROM enforcement_decision_audit WHERE ip=? AND override_active=1 LIMIT 1`, ip).Scan(&overrideActive); err != nil || overrideActive != 1 {
+		t.Fatalf("override decision not audited: active=%d err=%v", overrideActive, err)
+	}
+	var auditCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM enforcement_override_audit WHERE ip=? AND actor='operator-1' AND action='set'`, ip).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("override actor not retained: count=%d err=%v", auditCount, err)
+	}
+}
+
+func TestOverrideRemovalFailureIsRetried(t *testing.T) {
+	e, kernel, _ := testEngine(t)
+	now := time.Now()
+	ip := "192.0.2.27"
+	owner := banownership.Owner{Kind: banownership.App, ID: "app-a:event-27"}
+	if _, err := e.Put(Grant{IP: ip, Owner: owner, ExpiresAt: now.Add(5 * time.Minute), Reason: "test", PolicyVersion: "rc4-test-1"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.SetOverride(ip, "operator-1", "short", 29*time.Second, now); err == nil {
+		t.Fatal("out-of-policy override accepted")
+	}
+	kernel.failRemove = true
+	if _, err := e.SetOverride(ip, "operator-1", "incorrect block", time.Minute, now); err == nil || !kernel.active[ip] {
+		t.Fatalf("failed kernel removal acknowledged: %v active=%v", err, kernel.active[ip])
+	}
+	kernel.failRemove = false
+	if err := e.ReconcileAll(now.Add(time.Second)); err != nil || kernel.active[ip] {
+		t.Fatalf("override removal not retried: %v active=%v", err, kernel.active[ip])
+	}
+	if _, err := e.ClearOverride(ip, "", now.Add(2*time.Second)); err == nil {
+		t.Fatal("anonymous override release accepted")
+	}
+	if decision, err := e.ClearOverride(ip, "operator-2", now.Add(2*time.Second)); err != nil || !decision.Active || !kernel.active[ip] {
+		t.Fatalf("clear did not restore grant: decision=%+v err=%v active=%v", decision, err, kernel.active[ip])
+	}
+}
