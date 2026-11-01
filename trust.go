@@ -363,6 +363,13 @@ func applyRemoteBanWithTTL(ip, reason string, peers []string, ja4 string, ja3 st
 	if ttl <= 0 {
 		ttl = getBanDuration()
 	}
+	banMutex.Lock()
+	if Mode() == ModeTest {
+		banMutex.Unlock()
+		updateTrustOnValidity(peers, true)
+		log.Printf("[MESH][BTL] remote ban observed in TEST ip=%s", ip)
+		return
+	}
 	exp := time.Now().Add(ttl)
 	remoteBanMu.Lock()
 	remoteBanCache[ip] = exp
@@ -383,9 +390,7 @@ func applyRemoteBanWithTTL(ip, reason string, peers []string, ja4 string, ja3 st
 		}
 	}
 	remoteBanMu.Unlock()
-	banMutex.Lock()
 	banExpirations[ip] = exp
-	banMutex.Unlock()
 	banMetaMu.Lock()
 	banMeta[ip] = BanMeta{
 		JA4:      normalizeJA4(ja4),
@@ -394,6 +399,8 @@ func applyRemoteBanWithTTL(ip, reason string, peers []string, ja4 string, ja3 st
 		Category: category,
 	}
 	banMetaMu.Unlock()
+	applyRemoteBanKernelOnly(ip)
+	banMutex.Unlock()
 	if ja4 != "" {
 		addJA4Blacklist(ja4, ttl)
 	}
@@ -401,7 +408,6 @@ func applyRemoteBanWithTTL(ip, reason string, peers []string, ja4 string, ja3 st
 		addJA3Blacklist(ja3, ttl)
 	}
 
-	applyRemoteBanKernelOnly(ip)
 	broadcastBans()
 	updateTrustOnValidity(peers, true)
 	log.Printf("[MESH][BTL] remote ban applied ip=%s reason=%s", ip, reason)
