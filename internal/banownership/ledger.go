@@ -11,6 +11,7 @@ type Kind string
 
 const (
 	Local    Kind = "local"
+	App      Kind = "app"
 	Mesh     Kind = "mesh"
 	Exchange Kind = "exchange"
 )
@@ -46,7 +47,7 @@ func address(raw string) (netip.Addr, error) {
 }
 
 func validOwner(owner Owner) bool {
-	return (owner.Kind == Local || owner.Kind == Mesh || owner.Kind == Exchange) && owner.ID != ""
+	return (owner.Kind == Local || owner.Kind == App || owner.Kind == Mesh || owner.Kind == Exchange) && owner.ID != ""
 }
 
 func (l *Ledger) Put(rawIP string, owner Owner, expiresAt, now time.Time) (Decision, error) {
