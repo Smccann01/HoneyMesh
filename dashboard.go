@@ -70,6 +70,7 @@ func startSecureDashboard(port string) (*http.Server, error) {
 	mux.HandleFunc("/api/trust/set", apiTrustSet)
 	mux.HandleFunc("/api/allow", apiAllow)
 	mux.HandleFunc("/api/ban", apiBan)
+	mux.HandleFunc("/api/xdp/drop-totals", apiBanDropTotals)
 	mux.HandleFunc("/api/ban/extend", apiBanExtend)
 	mux.HandleFunc("/api/ban/release", apiBanRelease)
 	mux.HandleFunc("/api/trusted", apiTrusted)

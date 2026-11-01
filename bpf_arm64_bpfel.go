@@ -13,6 +13,12 @@ import (
 	"github.com/cilium/ebpf"
 )
 
+type bpfDropTotals struct {
+	_       structs.HostLayout
+	Packets uint64
+	Bytes   uint64
+}
+
 type bpfIn6Addr struct {
 	_    structs.HostLayout
 	In6U struct {
@@ -40,6 +46,22 @@ type bpfScanState struct {
 	_     [1]byte
 }
 
+// Names of all BPF objects in the ELF.
+//
+// Used for safe lookups in a Collection or CollectionSpec.
+const (
+	bpfMapBanDropTotals      = "ban_drop_totals"
+	bpfMapBanMap             = "ban_map"
+	bpfMapBanMapV6           = "ban_map_v6"
+	bpfMapEventRingbuf       = "event_ringbuf"
+	bpfMapEventSampleCounter = "event_sample_counter"
+	bpfMapEventSampleRate    = "event_sample_rate"
+	bpfMapScanCounter        = "scan_counter"
+	bpfMapWhitelistCidr      = "whitelist_cidr"
+	bpfMapWhitelistCidrV6    = "whitelist_cidr_v6"
+	bpfProgXdpProgFunc       = "xdp_prog_func"
+)
+
 // loadBpf returns the embedded CollectionSpec for bpf.
 func loadBpf() (*ebpf.CollectionSpec, error) {
 	reader := bytes.NewReader(_BpfBytes)
@@ -60,7 +82,7 @@ func loadBpf() (*ebpf.CollectionSpec, error) {
 //	*bpfMaps
 //
 // See ebpf.CollectionSpec.LoadAndAssign documentation for details.
-func loadBpfObjects(obj interface{}, opts *ebpf.CollectionOptions) error {
+func loadBpfObjects(obj any, opts *ebpf.CollectionOptions) error {
 	spec, err := loadBpf()
 	if err != nil {
 		return err
@@ -89,6 +111,7 @@ type bpfProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfMapSpecs struct {
+	BanDropTotals      *ebpf.MapSpec `ebpf:"ban_drop_totals"`
 	BanMap             *ebpf.MapSpec `ebpf:"ban_map"`
 	BanMapV6           *ebpf.MapSpec `ebpf:"ban_map_v6"`
 	EventRingbuf       *ebpf.MapSpec `ebpf:"event_ringbuf"`
@@ -125,6 +148,7 @@ func (o *bpfObjects) Close() error {
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfMaps struct {
+	BanDropTotals      *ebpf.Map `ebpf:"ban_drop_totals"`
 	BanMap             *ebpf.Map `ebpf:"ban_map"`
 	BanMapV6           *ebpf.Map `ebpf:"ban_map_v6"`
 	EventRingbuf       *ebpf.Map `ebpf:"event_ringbuf"`
@@ -137,6 +161,7 @@ type bpfMaps struct {
 
 func (m *bpfMaps) Close() error {
 	return _BpfClose(
+		m.BanDropTotals,
 		m.BanMap,
 		m.BanMapV6,
 		m.EventRingbuf,
