@@ -21,7 +21,7 @@ func TestGrantLimitIsBoundedPerSource(t *testing.T) {
 	e, kernel, _ := testEngine(t)
 	now := time.Now()
 	ip := "192.0.2.19"
-	for i := 0; i < maxActiveGrantsPerIP; i++ {
+	for i := 0; i < kindLimit(banownership.Exchange); i++ {
 		owner := banownership.Owner{Kind: banownership.Exchange, ID: fmt.Sprintf("signal-%d", i)}
 		if _, err := e.Put(Grant{IP: ip, Owner: owner, ExpiresAt: now.Add(time.Minute), Reason: "test"}, now); err != nil {
 			t.Fatalf("grant %d: %v", i, err)
@@ -30,11 +30,14 @@ func TestGrantLimitIsBoundedPerSource(t *testing.T) {
 	if _, err := e.Put(Grant{IP: ip, Owner: banownership.Owner{Kind: banownership.Exchange, ID: "overflow"}, ExpiresAt: now.Add(time.Minute), Reason: "test"}, now); err == nil {
 		t.Fatal("65th active owner accepted")
 	}
+	if _, err := e.Put(Grant{IP: ip, Owner: banownership.Owner{Kind: banownership.Local, ID: "local-trap"}, ExpiresAt: now.Add(time.Minute), Reason: "direct detection"}, now); err != nil {
+		t.Fatalf("shared-signal limit blocked direct local protection: %v", err)
+	}
 	if _, err := e.Put(Grant{IP: ip, Owner: banownership.Owner{Kind: banownership.Exchange, ID: "signal-0"}, ExpiresAt: now.Add(2 * time.Minute), Reason: "updated"}, now); err != nil {
 		t.Fatalf("existing owner could not refresh at limit: %v", err)
 	}
 	grants, err := e.Grants(ip, now)
-	if err != nil || len(grants) != maxActiveGrantsPerIP || !kernel.active[ip] {
+	if err != nil || len(grants) != kindLimit(banownership.Exchange)+1 || !kernel.active[ip] {
 		t.Fatalf("grant limit affected active block: len=%d active=%v err=%v", len(grants), kernel.active[ip], err)
 	}
 }

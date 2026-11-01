@@ -32,7 +32,22 @@ type Engine struct {
 	mu     sync.Mutex
 }
 
-const maxActiveGrantsPerIP = 64
+const maxActiveGrantsPerIP = 128
+
+func kindLimit(kind banownership.Kind) int {
+	switch kind {
+	case banownership.Local:
+		return 16
+	case banownership.App:
+		return 32
+	case banownership.Mesh:
+		return 16
+	case banownership.Exchange:
+		return 64
+	default:
+		return 0
+	}
+}
 
 func New(db *sql.DB, kernel Kernel) (*Engine, error) {
 	if db == nil || kernel == nil {
@@ -99,6 +114,14 @@ func (e *Engine) Put(grant Grant, now time.Time) (banownership.Decision, error) 
 	}
 	if activeOthers >= maxActiveGrantsPerIP {
 		return banownership.Decision{}, errors.New("active enforcement grant limit reached for source IP")
+	}
+	var sameKindOthers int
+	if err = tx.QueryRow(`SELECT COUNT(*) FROM enforcement_grants WHERE ip=? AND owner_kind=? AND expires_at_ns>? AND owner_id<>?`,
+		ip, grant.Owner.Kind, now.UnixNano(), grant.Owner.ID).Scan(&sameKindOthers); err != nil {
+		return banownership.Decision{}, err
+	}
+	if sameKindOthers >= kindLimit(grant.Owner.Kind) {
+		return banownership.Decision{}, errors.New("active enforcement grant limit reached for owner kind")
 	}
 	_, err = tx.Exec(`INSERT INTO enforcement_grants (ip,owner_kind,owner_id,expires_at_ns,reason)
 		VALUES (?,?,?,?,?) ON CONFLICT(ip,owner_kind,owner_id)
