@@ -195,12 +195,20 @@ func TestScopedOverrideSurvivesFeedRefreshAndExpires(t *testing.T) {
 	if _, err := e.Put(grant(remote, 5*time.Minute), now.Add(10*time.Second)); err != nil || kernel.active[ip] {
 		t.Fatalf("feed refresh bypassed override: %v active=%v", err, kernel.active[ip])
 	}
+	snapshot, err := e.Snapshot(now.Add(10 * time.Second))
+	if err != nil || len(snapshot) != 1 || snapshot[0].Owners != 2 || snapshot[0].KernelApplied || snapshot[0].OverrideExpiresAt.IsZero() {
+		t.Fatalf("override operator view is misleading: snapshot=%+v err=%v", snapshot, err)
+	}
 	restarted, err := New(db, kernel)
 	if err != nil || restarted.ReconcileAll(now.Add(20*time.Second)) != nil || kernel.active[ip] {
 		t.Fatalf("restart bypassed override: %v active=%v", err, kernel.active[ip])
 	}
 	if err := restarted.Sweep(now.Add(61 * time.Second)); err != nil || !kernel.active[ip] {
 		t.Fatalf("override expiry did not restore grants: %v active=%v", err, kernel.active[ip])
+	}
+	snapshot, err = restarted.Snapshot(now.Add(61 * time.Second))
+	if err != nil || len(snapshot) != 1 || !snapshot[0].KernelApplied || !snapshot[0].OverrideExpiresAt.IsZero() {
+		t.Fatalf("restored operator view is misleading: snapshot=%+v err=%v", snapshot, err)
 	}
 	grants, err := restarted.Grants(ip, now.Add(61*time.Second))
 	if err != nil || len(grants) != 2 {

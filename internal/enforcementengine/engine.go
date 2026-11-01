@@ -30,6 +30,17 @@ type Grant struct {
 	EvidenceRefs  []string
 }
 
+// SnapshotEntry separates desired grants from the last confirmed kernel state.
+// Operators must not describe a pending or failed apply as an active block.
+type SnapshotEntry struct {
+	IP                string
+	ExpiresAt         time.Time
+	Owners            int
+	KernelApplied     bool
+	LastError         string
+	OverrideExpiresAt time.Time
+}
+
 type Engine struct {
 	db     *sql.DB
 	kernel Kernel
@@ -436,6 +447,41 @@ func (e *Engine) Grants(raw string, now time.Time) ([]Grant, error) {
 		return grants[i].Owner.ID < grants[j].Owner.ID
 	})
 	return grants, rows.Err()
+}
+
+// Snapshot returns all currently justified addresses for authenticated
+// operator views. An active override suppresses enforcement without deleting
+// the underlying grants.
+func (e *Engine) Snapshot(now time.Time) ([]SnapshotEntry, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rows, err := e.db.Query(`SELECT g.ip,MAX(g.expires_at_ns),COUNT(*),
+		COALESCE(s.kernel_applied,0),COALESCE(s.last_error,''),COALESCE(o.expires_at_ns,0)
+		FROM enforcement_grants g
+		LEFT JOIN enforcement_ip_state s ON s.ip=g.ip
+		LEFT JOIN enforcement_overrides o ON o.ip=g.ip AND o.expires_at_ns>?
+		WHERE g.expires_at_ns>?
+		GROUP BY g.ip ORDER BY g.ip`, now.UnixNano(), now.UnixNano())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []SnapshotEntry
+	for rows.Next() {
+		var entry SnapshotEntry
+		var expiry, overrideExpiry int64
+		var applied int
+		if err := rows.Scan(&entry.IP, &expiry, &entry.Owners, &applied, &entry.LastError, &overrideExpiry); err != nil {
+			return nil, err
+		}
+		entry.ExpiresAt = time.Unix(0, expiry)
+		entry.KernelApplied = applied != 0
+		if overrideExpiry > 0 {
+			entry.OverrideExpiresAt = time.Unix(0, overrideExpiry)
+		}
+		result = append(result, entry)
+	}
+	return result, rows.Err()
 }
 
 func (e *Engine) reconcileLocked(ip string, now time.Time) (banownership.Decision, error) {
