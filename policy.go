@@ -1,6 +1,26 @@
 package main
 
-import "time"
+import (
+	"errors"
+	"time"
+)
+
+const (
+	minManualBanTTLSeconds = 30
+	maxManualBanTTLSeconds = 24 * 60 * 60
+)
+
+// manualBanDuration preserves the mode default when no TTL is requested.
+// Explicit values are bounded to prevent accidental permanent or ineffective bans.
+func manualBanDuration(ttlSeconds *int) (time.Duration, error) {
+	if ttlSeconds == nil {
+		return getBanDuration(), nil
+	}
+	if *ttlSeconds < minManualBanTTLSeconds || *ttlSeconds > maxManualBanTTLSeconds {
+		return 0, errors.New("ttl_seconds must be between 30 and 86400")
+	}
+	return time.Duration(*ttlSeconds) * time.Second, nil
+}
 
 // ─────────────────────────────────────────────
 // BAN DURATION POLICY

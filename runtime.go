@@ -417,7 +417,7 @@ func lastJA4ForIP(ip string) string {
 // ─────────────────────────────────────────────
 
 func startBanCleanup(shutdown chan struct{}) {
-	ticker := time.NewTicker(1 * time.Minute)
+	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 
 	for {
@@ -432,20 +432,24 @@ func startBanCleanup(shutdown chan struct{}) {
 
 func cleanupBans() {
 	now := time.Now()
+	changed := false
 
 	banMutex.Lock()
 	for ip, exp := range banExpirations {
-		if now.After(exp) {
+		if !now.Before(exp) {
 			unbanIP(ip)
 			removeBan(ip)
 			delete(banExpirations, ip)
+			changed = true
 			banMetaMu.Lock()
 			delete(banMeta, ip)
 			banMetaMu.Unlock()
 		}
 	}
 	banMutex.Unlock()
-	broadcastBans()
+	if changed {
+		broadcastBans()
+	}
 }
 
 func startScanCleanup(shutdown chan struct{}) {

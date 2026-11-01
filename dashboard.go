@@ -702,8 +702,9 @@ func apiBan(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var req struct {
-		IP     string `json:"ip"`
-		Reason string `json:"reason"`
+		IP         string `json:"ip"`
+		Reason     string `json:"reason"`
+		TTLSeconds *int   `json:"ttl_seconds"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -719,12 +720,35 @@ func apiBan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	if Mode() == ModeTest {
+		http.Error(w, "manual enforcement is unavailable in TEST mode", http.StatusConflict)
+		return
+	}
+	if isWhitelisted(req.IP) {
+		http.Error(w, "source is allowlisted", http.StatusBadRequest)
+		return
+	}
+	duration, err := manualBanDuration(req.TTLSeconds)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	banMutex.Lock()
+	_, alreadyBanned := banExpirations[req.IP]
+	banMutex.Unlock()
+	if alreadyBanned {
+		http.Error(w, "source already has a ban; use extend or release", http.StatusConflict)
+		return
+	}
 	reason := req.Reason
 	if reason == "" {
 		reason = "manual block"
 	}
-	triggerBan(req.IP, config.BindIP, "manual", "tcp", "MANUAL", reason, 0, 2, "ui", getBanDuration())
-	writeJSON(w, map[string]bool{"ok": true})
+	triggerBan(req.IP, config.BindIP, "manual", "tcp", "MANUAL", reason, 0, 2, "ui", duration)
+	banMutex.Lock()
+	expires := banExpirations[req.IP]
+	banMutex.Unlock()
+	writeJSON(w, map[string]interface{}{"ok": true, "expires": expires.Format(time.RFC3339Nano)})
 }
 
 func apiBanExtend(w http.ResponseWriter, r *http.Request) {
