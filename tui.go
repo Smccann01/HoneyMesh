@@ -379,13 +379,18 @@ func handleTUICommand(reader *bufio.Reader, screen *int, mu *sync.Mutex, inputAc
 		if len(parts) < 2 {
 			return false
 		}
+		var modeErr error
 		switch strings.ToLower(parts[1]) {
 		case "test":
-			SetMode(ModeTest)
+			modeErr = SetMode(ModeTest)
 		case "enforce":
-			SetMode(ModeEnforce)
+			modeErr = SetMode(ModeEnforce)
 		case "lockdown":
-			SetMode(ModeLockdown)
+			modeErr = SetMode(ModeLockdown)
+		}
+		if modeErr != nil {
+			fmt.Printf("[MODE] reconciliation failed: %v\n", modeErr)
+			return false
 		}
 	case "trap":
 		if len(parts) < 3 {

@@ -74,6 +74,62 @@ func testEngine(t *testing.T) (*Engine, *fakeKernel, *sql.DB) {
 	return engine, kernel, db
 }
 
+func TestTestModeRetainsGrantWithoutClaimingKernelBlock(t *testing.T) {
+	_, kernel, db := testEngine(t)
+	e, err := NewWithEnforcement(db, kernel, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	ip := "192.0.2.44"
+	grant := Grant{IP: ip, Owner: banownership.Owner{Kind: banownership.Local, ID: "manual"}, ExpiresAt: now.Add(time.Hour), Reason: "manual", PolicyVersion: "rc4-test-1"}
+	if _, err := e.Put(grant, now); err != nil || kernel.active[ip] {
+		t.Fatalf("TEST applied a pending grant: active=%v err=%v", kernel.active[ip], err)
+	}
+	entries, err := e.Snapshot(now)
+	if err != nil || len(entries) != 1 || entries[0].KernelApplied || entries[0].Owners != 1 {
+		t.Fatalf("TEST snapshot confused grant with block: %+v err=%v", entries, err)
+	}
+	if err := e.SetEnabled(true, now.Add(time.Second)); err != nil || !kernel.active[ip] {
+		t.Fatalf("ENFORCE did not restore grant: active=%v err=%v", kernel.active[ip], err)
+	}
+	if err := e.SetEnabled(false, now.Add(2*time.Second)); err != nil || kernel.active[ip] {
+		t.Fatalf("TEST did not remove effective rule: active=%v err=%v", kernel.active[ip], err)
+	}
+	restarted, err := NewWithEnforcement(db, kernel, false)
+	if err != nil || restarted.ReconcileAll(now.Add(3*time.Second)) != nil || kernel.active[ip] {
+		t.Fatalf("restart reapplied TEST grant: active=%v err=%v", kernel.active[ip], err)
+	}
+	if err := restarted.SetEnabled(true, now.Add(4*time.Second)); err != nil || !kernel.active[ip] {
+		t.Fatalf("post-restart ENFORCE did not restore grant: active=%v err=%v", kernel.active[ip], err)
+	}
+}
+
+func TestFailedEnableKeepsTestModeAndPendingGrant(t *testing.T) {
+	_, kernel, db := testEngine(t)
+	e, err := NewWithEnforcement(db, kernel, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	ip := "192.0.2.45"
+	grant := Grant{IP: ip, Owner: banownership.Owner{Kind: banownership.Local, ID: "manual"}, ExpiresAt: now.Add(time.Hour), Reason: "manual", PolicyVersion: "rc4-test-1"}
+	if _, err := e.Put(grant, now); err != nil {
+		t.Fatal(err)
+	}
+	kernel.failApply = true
+	if err := e.SetEnabled(true, now.Add(time.Second)); err == nil {
+		t.Fatal("failed kernel apply acknowledged as ENFORCE")
+	}
+	entries, err := e.Snapshot(now.Add(time.Second))
+	if err != nil || len(entries) != 1 || entries[0].KernelApplied || entries[0].Owners != 1 {
+		t.Fatalf("failed transition lost pending grant: %+v err=%v", entries, err)
+	}
+	if _, err := e.Put(Grant{IP: "192.0.2.46", Owner: grant.Owner, ExpiresAt: now.Add(time.Hour), Reason: "manual", PolicyVersion: "rc4-test-1"}, now.Add(2*time.Second)); err != nil {
+		t.Fatalf("engine stayed enabled after failed transition: %v", err)
+	}
+}
+
 func TestIndependentGrantsPreserveKernelUntilFinalOwner(t *testing.T) {
 	e, kernel, _ := testEngine(t)
 	now := time.Now()

@@ -315,13 +315,9 @@ func main() {
 	// ─────────────────────────────────────────────
 	// 10. RESTORE STATE + ATTACH INTERFACES
 	// ─────────────────────────────────────────────
-	if premiumFeaturesEnabled() {
-		banMutex.Lock()
-		for ip := range banExpirations {
-			applyRemoteBanKernelOnly(ip)
-		}
-		banMutex.Unlock()
-	}
+	// Startup defaults to TEST. Stored local bans remain pending until an
+	// operator enters ENFORCE; the mode transition reconciles them regardless
+	// of license tier. Exchange participation has its own Pro gate.
 
 	if len(config.Ifaces) > 0 {
 		log.Printf("[BOOT] Attaching interfaces (%d)...", len(config.Ifaces))

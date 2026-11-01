@@ -1130,15 +1130,21 @@ func apiMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var next ModeType
 	switch m.Mode {
 	case "TEST":
-		SetMode(ModeTest)
-	case "ENFORCE", "LOCKDOWN":
-		if m.Mode == "ENFORCE" {
-			SetMode(ModeEnforce)
-		} else {
-			SetMode(ModeLockdown)
-		}
+		next = ModeTest
+	case "ENFORCE":
+		next = ModeEnforce
+	case "LOCKDOWN":
+		next = ModeLockdown
+	default:
+		http.Error(w, "invalid mode", http.StatusBadRequest)
+		return
+	}
+	if err := SetMode(next); err != nil {
+		http.Error(w, "mode reconciliation failed: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
 
 	broadcastMode()
@@ -1155,6 +1161,12 @@ func apiHealth(w http.ResponseWriter, r *http.Request) {
 	remoteBanMu.Lock()
 	meshBans := len(remoteBanCache)
 	remoteBanMu.Unlock()
+	activeLocalBans, activeMeshBans := localBans, meshBans
+	pendingBans := 0
+	if Mode() == ModeTest {
+		activeLocalBans, activeMeshBans = 0, 0
+		pendingBans = localBans
+	}
 
 	peerTotal := 0
 	peerOnline := 0
@@ -1209,14 +1221,15 @@ func apiHealth(w http.ResponseWriter, r *http.Request) {
 		"nettools_exchange_last_heartbeat":    exchangeLastHeartbeat,
 		"events":                              eventCount(),
 		"bans":                                localBans,
+		"pending_bans":                        pendingBans,
 		"uptime_s":                            int(time.Since(startTime).Seconds()),
 		"peer_total":                          peerTotal,
 		"peer_online":                         peerOnline,
 		"peer_iface_online":                   peerIfaceOnline,
 		"surface_local":                       surfaceLocal,
 		"surface_mesh":                        surfaceMesh,
-		"blocks_local":                        localBans,
-		"blocks_mesh":                         meshBans,
+		"blocks_local":                        activeLocalBans,
+		"blocks_mesh":                         activeMeshBans,
 		"threat_total":                        localThreats.Load(),
 		"threat_mesh":                         localThreats.Load() + meshThreats.Load(),
 		"mesh_intel_received":                 federationAccepted.Load(),

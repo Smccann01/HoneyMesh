@@ -263,8 +263,9 @@ var (
 	ja3Mu     sync.Mutex
 	logMutex  sync.Mutex
 
-	ModeMu     sync.RWMutex
-	GlobalMode ModeType = ModeTest
+	ModeMu           sync.RWMutex
+	modeTransitionMu sync.Mutex
+	GlobalMode       ModeType = ModeTest
 
 	droppedTelemetry atomic.Int64
 	droppedDB        atomic.Int64
@@ -324,8 +325,17 @@ func Mode() ModeType {
 	return GlobalMode
 }
 
-func SetMode(m ModeType) {
+func SetMode(m ModeType) error {
+	modeTransitionMu.Lock()
+	defer modeTransitionMu.Unlock()
+	banMutex.Lock()
+	defer banMutex.Unlock()
+	from := Mode()
+	if err := reconcileLegacyBansForMode(from, m); err != nil {
+		return err
+	}
 	ModeMu.Lock()
 	GlobalMode = m
 	ModeMu.Unlock()
+	return nil
 }

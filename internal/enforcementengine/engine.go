@@ -42,9 +42,10 @@ type SnapshotEntry struct {
 }
 
 type Engine struct {
-	db     *sql.DB
-	kernel Kernel
-	mu     sync.Mutex
+	db      *sql.DB
+	kernel  Kernel
+	mu      sync.Mutex
+	enabled bool
 }
 
 const maxActiveGrantsPerIP = 128
@@ -65,6 +66,12 @@ func kindLimit(kind banownership.Kind) int {
 }
 
 func New(db *sql.DB, kernel Kernel) (*Engine, error) {
+	return NewWithEnforcement(db, kernel, true)
+}
+
+// NewWithEnforcement lets the runtime start in TEST with durable grants but
+// no effective kernel rules. Existing New callers retain their prior default.
+func NewWithEnforcement(db *sql.DB, kernel Kernel, enabled bool) (*Engine, error) {
 	if db == nil || kernel == nil {
 		return nil, errors.New("enforcement engine requires storage and kernel")
 	}
@@ -133,7 +140,7 @@ func New(db *sql.DB, kernel Kernel) (*Engine, error) {
 			return nil, err
 		}
 	}
-	return &Engine{db: db, kernel: kernel}, nil
+	return &Engine{db: db, kernel: kernel, enabled: enabled}, nil
 }
 
 func ensureColumn(db *sql.DB, table, name, definition string) error {
@@ -341,6 +348,24 @@ func (e *Engine) ClearOverride(ipRaw, actor string, now time.Time) (banownership
 func (e *Engine) ReconcileAll(now time.Time) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.reconcileAllLocked(now)
+}
+
+// SetEnabled reconciles every stored justification when entering or leaving
+// enforcement. Grants survive TEST mode and are reconsidered on ENFORCE.
+func (e *Engine) SetEnabled(enabled bool, now time.Time) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	previous := e.enabled
+	e.enabled = enabled
+	if err := e.reconcileAllLocked(now); err != nil {
+		e.enabled = previous
+		return errors.Join(err, e.reconcileAllLocked(now))
+	}
+	return nil
+}
+
+func (e *Engine) reconcileAllLocked(now time.Time) error {
 	rows, err := e.db.Query(`SELECT ip FROM enforcement_ip_state ORDER BY ip`)
 	if err != nil {
 		return err
@@ -531,6 +556,10 @@ func (e *Engine) reconcileLocked(ip string, now time.Time) (banownership.Decisio
 		decision.Active = false
 		decision.ExpiresAt = time.Time{}
 	}
+	if !e.enabled {
+		decision.Active = false
+		decision.ExpiresAt = time.Time{}
+	}
 	sort.Strings(ownerIDs)
 	var policyVersions []string
 	for version := range versions {
@@ -579,7 +608,7 @@ func (e *Engine) reconcileLocked(ip string, now time.Time) (banownership.Decisio
 	} else {
 		if decision.Active {
 			_, txErr = tx.Exec(`UPDATE enforcement_ip_state SET kernel_applied=1,effective_expires_ns=?,last_error='' WHERE ip=?`, decision.ExpiresAt.UnixNano(), ip)
-		} else if overrideActive {
+		} else if overrideActive || len(ownerIDs) > 0 {
 			_, txErr = tx.Exec(`UPDATE enforcement_ip_state SET kernel_applied=0,effective_expires_ns=0,last_error='' WHERE ip=?`, ip)
 		} else {
 			_, txErr = tx.Exec(`DELETE FROM enforcement_ip_state WHERE ip=?`, ip)

@@ -257,9 +257,6 @@ func triggerBan(ip, targetIP, target, service, category, reason string, entropy 
 	}
 
 	exp := time.Now().Add(duration)
-	banMutex.Lock()
-	banExpirations[ip] = exp
-	banMutex.Unlock()
 
 	meta := BanMeta{
 		Reason:   reason,
@@ -275,11 +272,18 @@ func triggerBan(ip, targetIP, target, service, category, reason string, entropy 
 		meta.JA3 = ja3
 		addJA3Blacklist(ja3, duration)
 	}
+	banMutex.Lock()
+	// A mode transition may have happened after policyBan checked Mode().
+	if Mode() == ModeTest {
+		banMutex.Unlock()
+		return
+	}
+	banExpirations[ip] = exp
 	banMetaMu.Lock()
 	banMeta[ip] = meta
 	banMetaMu.Unlock()
-
 	banIP(ip)
+	banMutex.Unlock()
 	persistBan(ip, exp)
 
 	if meta.JA4 != "" {
