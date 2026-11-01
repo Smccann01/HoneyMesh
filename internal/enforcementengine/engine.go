@@ -2,6 +2,7 @@ package enforcementengine
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -20,10 +21,12 @@ type Kernel interface {
 }
 
 type Grant struct {
-	IP        string
-	Owner     banownership.Owner
-	ExpiresAt time.Time
-	Reason    string
+	IP            string
+	Owner         banownership.Owner
+	ExpiresAt     time.Time
+	Reason        string
+	PolicyVersion string
+	EvidenceRefs  []string
 }
 
 type Engine struct {
@@ -59,18 +62,76 @@ func New(db *sql.DB, kernel Kernel) (*Engine, error) {
 		owner_id TEXT NOT NULL,
 		expires_at_ns INTEGER NOT NULL,
 		reason TEXT NOT NULL,
+		policy_version TEXT NOT NULL DEFAULT '',
+		evidence_refs_json TEXT NOT NULL DEFAULT '[]',
 		PRIMARY KEY (ip, owner_kind, owner_id)
 	);
 	CREATE INDEX IF NOT EXISTS idx_enforcement_grants_expiry ON enforcement_grants(expires_at_ns);
 	CREATE TABLE IF NOT EXISTS enforcement_ip_state (
 		ip TEXT PRIMARY KEY,
 		kernel_applied INTEGER NOT NULL DEFAULT 0,
+		effective_expires_ns INTEGER NOT NULL DEFAULT 0,
 		last_error TEXT NOT NULL DEFAULT ''
+	);
+	CREATE TABLE IF NOT EXISTS enforcement_decision_audit (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		ip TEXT NOT NULL,
+		at_ns INTEGER NOT NULL,
+		previous_active INTEGER NOT NULL,
+		next_active INTEGER NOT NULL,
+		previous_expires_ns INTEGER NOT NULL,
+		next_expires_ns INTEGER NOT NULL,
+		owner_ids_json TEXT NOT NULL,
+		policy_versions_json TEXT NOT NULL,
+		operation TEXT NOT NULL,
+		result TEXT NOT NULL,
+		reconcile_status TEXT NOT NULL,
+		kernel_error TEXT NOT NULL DEFAULT ''
+	);
+	CREATE TABLE IF NOT EXISTS enforcement_migrations (
+		name TEXT PRIMARY KEY,
+		completed_at_ns INTEGER NOT NULL
 	);`)
 	if err != nil {
 		return nil, err
 	}
+	for _, column := range []struct{ table, name, definition string }{
+		{"enforcement_grants", "policy_version", "TEXT NOT NULL DEFAULT ''"},
+		{"enforcement_grants", "evidence_refs_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"enforcement_ip_state", "effective_expires_ns", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := ensureColumn(db, column.table, column.name, column.definition); err != nil {
+			return nil, err
+		}
+	}
 	return &Engine{db: db, kernel: kernel}, nil
+}
+
+func ensureColumn(db *sql.DB, table, name, definition string) error {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return err
+	}
+	var found bool
+	for rows.Next() {
+		var cid, notnull, pk int
+		var columnName, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &columnName, &columnType, &notnull, &defaultValue, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if columnName == name {
+			found = true
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil || found {
+		return err
+	}
+	_, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN " + name + " " + definition)
+	return err
 }
 
 func canonicalIP(raw string) (string, error) {
@@ -93,12 +154,34 @@ func validOwner(owner banownership.Owner) bool {
 	}
 }
 
+func validEvidenceRefs(refs []string) bool {
+	if len(refs) > 8 {
+		return false
+	}
+	for _, ref := range refs {
+		if len(ref) == 0 || len(ref) > 128 {
+			return false
+		}
+		for _, r := range ref {
+			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == ':' || r == '_' || r == '-' || r == '.' {
+				continue
+			}
+			return false
+		}
+	}
+	return true
+}
+
 // Put persists one justification and reconciles the effective kernel rule.
 // A failed kernel operation leaves the desired grant in storage for retry.
 func (e *Engine) Put(grant Grant, now time.Time) (banownership.Decision, error) {
 	ip, err := canonicalIP(grant.IP)
-	if err != nil || !validOwner(grant.Owner) || !grant.ExpiresAt.After(now) || grant.ExpiresAt.Sub(now) > 24*time.Hour || len(grant.Reason) > 300 {
+	if err != nil || !validOwner(grant.Owner) || !grant.ExpiresAt.After(now) || grant.ExpiresAt.Sub(now) > 24*time.Hour || len(grant.Reason) > 300 || len(grant.PolicyVersion) == 0 || len(grant.PolicyVersion) > 64 || !validEvidenceRefs([]string{grant.PolicyVersion}) || !validEvidenceRefs(grant.EvidenceRefs) {
 		return banownership.Decision{}, errors.New("invalid enforcement grant")
+	}
+	refsJSON, err := json.Marshal(grant.EvidenceRefs)
+	if err != nil {
+		return banownership.Decision{}, err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -123,10 +206,10 @@ func (e *Engine) Put(grant Grant, now time.Time) (banownership.Decision, error) 
 	if sameKindOthers >= kindLimit(grant.Owner.Kind) {
 		return banownership.Decision{}, errors.New("active enforcement grant limit reached for owner kind")
 	}
-	_, err = tx.Exec(`INSERT INTO enforcement_grants (ip,owner_kind,owner_id,expires_at_ns,reason)
-		VALUES (?,?,?,?,?) ON CONFLICT(ip,owner_kind,owner_id)
-		DO UPDATE SET expires_at_ns=excluded.expires_at_ns, reason=excluded.reason`,
-		ip, grant.Owner.Kind, grant.Owner.ID, grant.ExpiresAt.UnixNano(), grant.Reason)
+	_, err = tx.Exec(`INSERT INTO enforcement_grants (ip,owner_kind,owner_id,expires_at_ns,reason,policy_version,evidence_refs_json)
+		VALUES (?,?,?,?,?,?,?) ON CONFLICT(ip,owner_kind,owner_id)
+		DO UPDATE SET expires_at_ns=excluded.expires_at_ns, reason=excluded.reason, policy_version=excluded.policy_version, evidence_refs_json=excluded.evidence_refs_json`,
+		ip, grant.Owner.Kind, grant.Owner.ID, grant.ExpiresAt.UnixNano(), grant.Reason, grant.PolicyVersion, string(refsJSON))
 	if err != nil {
 		return banownership.Decision{}, err
 	}
@@ -230,19 +313,23 @@ func (e *Engine) Grants(raw string, now time.Time) ([]Grant, error) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	rows, err := e.db.Query(`SELECT owner_kind,owner_id,expires_at_ns,reason FROM enforcement_grants WHERE ip=? AND expires_at_ns>?`, ip, now.UnixNano())
+	rows, err := e.db.Query(`SELECT owner_kind,owner_id,expires_at_ns,reason,policy_version,evidence_refs_json FROM enforcement_grants WHERE ip=? AND expires_at_ns>?`, ip, now.UnixNano())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var grants []Grant
 	for rows.Next() {
-		var kind, id, reason string
+		var kind, id, reason, policyVersion, refsJSON string
 		var exp int64
-		if err := rows.Scan(&kind, &id, &exp, &reason); err != nil {
+		if err := rows.Scan(&kind, &id, &exp, &reason, &policyVersion, &refsJSON); err != nil {
 			return nil, err
 		}
-		grants = append(grants, Grant{IP: ip, Owner: banownership.Owner{Kind: banownership.Kind(kind), ID: id}, ExpiresAt: time.Unix(0, exp), Reason: reason})
+		var refs []string
+		if err := json.Unmarshal([]byte(refsJSON), &refs); err != nil {
+			return nil, err
+		}
+		grants = append(grants, Grant{IP: ip, Owner: banownership.Owner{Kind: banownership.Kind(kind), ID: id}, ExpiresAt: time.Unix(0, exp), Reason: reason, PolicyVersion: policyVersion, EvidenceRefs: refs})
 	}
 	sort.Slice(grants, func(i, j int) bool {
 		if grants[i].Owner.Kind != grants[j].Owner.Kind {
@@ -254,18 +341,22 @@ func (e *Engine) Grants(raw string, now time.Time) ([]Grant, error) {
 }
 
 func (e *Engine) reconcileLocked(ip string, now time.Time) (banownership.Decision, error) {
-	rows, err := e.db.Query(`SELECT owner_kind,owner_id,expires_at_ns FROM enforcement_grants WHERE ip=? AND expires_at_ns>?`, ip, now.UnixNano())
+	rows, err := e.db.Query(`SELECT owner_kind,owner_id,expires_at_ns,policy_version FROM enforcement_grants WHERE ip=? AND expires_at_ns>?`, ip, now.UnixNano())
 	if err != nil {
 		return banownership.Decision{}, err
 	}
 	ledger := banownership.New()
+	var ownerIDs []string
+	versions := make(map[string]struct{})
 	for rows.Next() {
-		var kind, id string
+		var kind, id, policyVersion string
 		var exp int64
-		if err := rows.Scan(&kind, &id, &exp); err != nil {
+		if err := rows.Scan(&kind, &id, &exp, &policyVersion); err != nil {
 			rows.Close()
 			return banownership.Decision{}, err
 		}
+		ownerIDs = append(ownerIDs, kind+"/"+id)
+		versions[policyVersion] = struct{}{}
 		if _, err := ledger.Put(ip, banownership.Owner{Kind: banownership.Kind(kind), ID: id}, time.Unix(0, exp), now); err != nil {
 			rows.Close()
 			return banownership.Decision{}, err
@@ -280,19 +371,67 @@ func (e *Engine) reconcileLocked(ip string, now time.Time) (banownership.Decisio
 	if err != nil {
 		return decision, err
 	}
+	sort.Strings(ownerIDs)
+	var policyVersions []string
+	for version := range versions {
+		policyVersions = append(policyVersions, version)
+	}
+	sort.Strings(policyVersions)
+	ownersJSON, _ := json.Marshal(ownerIDs)
+	versionsJSON, _ := json.Marshal(policyVersions)
+	var previousActive int
+	var previousExpiry int64
+	stateErr := e.db.QueryRow(`SELECT kernel_applied,effective_expires_ns FROM enforcement_ip_state WHERE ip=?`, ip).Scan(&previousActive, &previousExpiry)
+	if stateErr != nil && !errors.Is(stateErr, sql.ErrNoRows) {
+		return decision, stateErr
+	}
+	operation := "remove"
+	nextExpiry := int64(0)
+	if decision.Active {
+		operation = "apply"
+		nextExpiry = decision.ExpiresAt.UnixNano()
+	}
+	journal, err := e.db.Exec(`INSERT INTO enforcement_decision_audit
+		(ip,at_ns,previous_active,next_active,previous_expires_ns,next_expires_ns,owner_ids_json,policy_versions_json,operation,result,reconcile_status)
+		VALUES (?,?,?,?,?,?,?,?,?,'pending','pending')`, ip, now.UnixNano(), previousActive, decision.Active, previousExpiry, nextExpiry, string(ownersJSON), string(versionsJSON), operation)
+	if err != nil {
+		return decision, err
+	}
+	journalID, err := journal.LastInsertId()
+	if err != nil {
+		return decision, err
+	}
 	if decision.Active {
 		err = e.kernel.Apply(ip)
 	} else {
 		err = e.kernel.Remove(ip)
 	}
-	if err != nil {
-		_, _ = e.db.Exec(`UPDATE enforcement_ip_state SET last_error=? WHERE ip=?`, err.Error(), ip)
-		return decision, err
+	tx, txErr := e.db.Begin()
+	if txErr != nil {
+		return decision, errors.Join(err, txErr)
 	}
-	if decision.Active {
-		_, err = e.db.Exec(`UPDATE enforcement_ip_state SET kernel_applied=1,last_error='' WHERE ip=?`, ip)
+	defer tx.Rollback()
+	if err != nil {
+		if _, txErr = tx.Exec(`UPDATE enforcement_ip_state SET last_error=? WHERE ip=?`, err.Error(), ip); txErr != nil {
+			return decision, errors.Join(err, txErr)
+		}
+		_, txErr = tx.Exec(`UPDATE enforcement_decision_audit SET result='error',reconcile_status='retry',kernel_error=? WHERE id=?`, err.Error(), journalID)
 	} else {
-		_, err = e.db.Exec(`DELETE FROM enforcement_ip_state WHERE ip=?`, ip)
+		if decision.Active {
+			_, txErr = tx.Exec(`UPDATE enforcement_ip_state SET kernel_applied=1,effective_expires_ns=?,last_error='' WHERE ip=?`, decision.ExpiresAt.UnixNano(), ip)
+		} else {
+			_, txErr = tx.Exec(`DELETE FROM enforcement_ip_state WHERE ip=?`, ip)
+		}
+		if txErr != nil {
+			return decision, txErr
+		}
+		_, txErr = tx.Exec(`UPDATE enforcement_decision_audit SET result='success',reconcile_status='converged' WHERE id=?`, journalID)
+	}
+	if txErr != nil {
+		return decision, errors.Join(err, txErr)
+	}
+	if txErr = tx.Commit(); txErr != nil {
+		return decision, errors.Join(err, txErr)
 	}
 	return decision, err
 }

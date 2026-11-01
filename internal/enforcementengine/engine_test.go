@@ -23,17 +23,17 @@ func TestGrantLimitIsBoundedPerSource(t *testing.T) {
 	ip := "192.0.2.19"
 	for i := 0; i < kindLimit(banownership.Exchange); i++ {
 		owner := banownership.Owner{Kind: banownership.Exchange, ID: fmt.Sprintf("signal-%d", i)}
-		if _, err := e.Put(Grant{IP: ip, Owner: owner, ExpiresAt: now.Add(time.Minute), Reason: "test"}, now); err != nil {
+		if _, err := e.Put(Grant{IP: ip, Owner: owner, ExpiresAt: now.Add(time.Minute), Reason: "test", PolicyVersion: "rc4-test-1"}, now); err != nil {
 			t.Fatalf("grant %d: %v", i, err)
 		}
 	}
-	if _, err := e.Put(Grant{IP: ip, Owner: banownership.Owner{Kind: banownership.Exchange, ID: "overflow"}, ExpiresAt: now.Add(time.Minute), Reason: "test"}, now); err == nil {
+	if _, err := e.Put(Grant{IP: ip, Owner: banownership.Owner{Kind: banownership.Exchange, ID: "overflow"}, ExpiresAt: now.Add(time.Minute), Reason: "test", PolicyVersion: "rc4-test-1"}, now); err == nil {
 		t.Fatal("65th active owner accepted")
 	}
-	if _, err := e.Put(Grant{IP: ip, Owner: banownership.Owner{Kind: banownership.Local, ID: "local-trap"}, ExpiresAt: now.Add(time.Minute), Reason: "direct detection"}, now); err != nil {
+	if _, err := e.Put(Grant{IP: ip, Owner: banownership.Owner{Kind: banownership.Local, ID: "local-trap"}, ExpiresAt: now.Add(time.Minute), Reason: "direct detection", PolicyVersion: "rc4-test-1"}, now); err != nil {
 		t.Fatalf("shared-signal limit blocked direct local protection: %v", err)
 	}
-	if _, err := e.Put(Grant{IP: ip, Owner: banownership.Owner{Kind: banownership.Exchange, ID: "signal-0"}, ExpiresAt: now.Add(2 * time.Minute), Reason: "updated"}, now); err != nil {
+	if _, err := e.Put(Grant{IP: ip, Owner: banownership.Owner{Kind: banownership.Exchange, ID: "signal-0"}, ExpiresAt: now.Add(2 * time.Minute), Reason: "updated", PolicyVersion: "rc4-test-1"}, now); err != nil {
 		t.Fatalf("existing owner could not refresh at limit: %v", err)
 	}
 	grants, err := e.Grants(ip, now)
@@ -85,7 +85,7 @@ func TestIndependentGrantsPreserveKernelUntilFinalOwner(t *testing.T) {
 		{Kind: banownership.Exchange, ID: "signal-b"},
 	}
 	for i, owner := range owners {
-		decision, err := e.Put(Grant{IP: ip, Owner: owner, ExpiresAt: now.Add(time.Duration(i+1) * time.Minute), Reason: "controlled test"}, now)
+		decision, err := e.Put(Grant{IP: ip, Owner: owner, ExpiresAt: now.Add(time.Duration(i+1) * time.Minute), Reason: "controlled test", PolicyVersion: "rc4-test-1"}, now)
 		if err != nil || decision.Owners != i+1 || !kernel.active[ip] {
 			t.Fatalf("grant %d: decision=%+v err=%v kernel=%v", i, decision, err, kernel.active)
 		}
@@ -103,7 +103,7 @@ func TestKernelFailureKeepsDesiredStateForRetry(t *testing.T) {
 	now := time.Now()
 	owner := banownership.Owner{Kind: banownership.App, ID: "app-a:event-1"}
 	kernel.failApply = true
-	if _, err := e.Put(Grant{IP: "::ffff:192.0.2.8", Owner: owner, ExpiresAt: now.Add(time.Minute), Reason: "app evidence"}, now); err == nil {
+	if _, err := e.Put(Grant{IP: "::ffff:192.0.2.8", Owner: owner, ExpiresAt: now.Add(time.Minute), Reason: "app evidence", PolicyVersion: "rc4-test-1"}, now); err == nil {
 		t.Fatal("kernel failure hidden")
 	}
 	grants, err := e.Grants("192.0.2.8", now)
@@ -114,6 +114,10 @@ func TestKernelFailureKeepsDesiredStateForRetry(t *testing.T) {
 	var lastError string
 	if err := db.QueryRow(`SELECT kernel_applied,last_error FROM enforcement_ip_state WHERE ip=?`, "192.0.2.8").Scan(&kernelApplied, &lastError); err != nil || kernelApplied != 0 || lastError == "" {
 		t.Fatalf("failed apply not recorded: applied=%d error=%q db=%v", kernelApplied, lastError, err)
+	}
+	var result, reconcileStatus, operation string
+	if err := db.QueryRow(`SELECT result,reconcile_status,operation FROM enforcement_decision_audit ORDER BY id DESC LIMIT 1`).Scan(&result, &reconcileStatus, &operation); err != nil || result != "error" || reconcileStatus != "retry" || operation != "apply" {
+		t.Fatalf("failed apply audit missing: %q %q %q err=%v", result, reconcileStatus, operation, err)
 	}
 	kernel.failApply = false
 	restarted, err := New(db, kernel)
@@ -133,6 +137,9 @@ func TestKernelFailureKeepsDesiredStateForRetry(t *testing.T) {
 	if err := db.QueryRow(`SELECT kernel_applied,last_error FROM enforcement_ip_state WHERE ip=?`, "192.0.2.8").Scan(&kernelApplied, &lastError); err != nil || kernelApplied != 1 || lastError == "" {
 		t.Fatalf("failed removal not recorded: applied=%d error=%q db=%v", kernelApplied, lastError, err)
 	}
+	if err := db.QueryRow(`SELECT result,reconcile_status,operation FROM enforcement_decision_audit ORDER BY id DESC LIMIT 1`).Scan(&result, &reconcileStatus, &operation); err != nil || result != "error" || reconcileStatus != "retry" || operation != "remove" {
+		t.Fatalf("failed removal audit missing: %q %q %q err=%v", result, reconcileStatus, operation, err)
+	}
 	kernel.failRemove = false
 	if err := restarted.ReconcileAll(now); err != nil || kernel.active["192.0.2.8"] {
 		t.Fatalf("failed removal was not retried: %v active=%v", err, kernel.active)
@@ -150,8 +157,8 @@ func TestExpiryOnlyRemovesExpiredOwner(t *testing.T) {
 	short := banownership.Owner{Kind: banownership.Local, ID: "short"}
 	long := banownership.Owner{Kind: banownership.Mesh, ID: "peer-b"}
 	for _, grant := range []Grant{
-		{IP: ip, Owner: short, ExpiresAt: now.Add(30 * time.Second), Reason: "short"},
-		{IP: ip, Owner: long, ExpiresAt: now.Add(2 * time.Minute), Reason: "long"},
+		{IP: ip, Owner: short, ExpiresAt: now.Add(30 * time.Second), Reason: "short", PolicyVersion: "rc4-test-1"},
+		{IP: ip, Owner: long, ExpiresAt: now.Add(2 * time.Minute), Reason: "long", PolicyVersion: "rc4-test-1"},
 	} {
 		if _, err := e.Put(grant, now); err != nil {
 			t.Fatal(err)
