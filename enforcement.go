@@ -99,12 +99,20 @@ func ipv4BPFKey(ip net.IP) [4]byte {
 // ─────────────────────────────────────────────
 
 func banIP(ipStr string) {
+	if liveUEE != nil {
+		log.Printf("[UEE] refused legacy direct ban write for %s", ipStr)
+		return
+	}
 	if err := (ueeKernelAdapter{}).Apply(ipStr); err != nil {
 		log.Printf("[BAN] insert failed for %s: %v", ipStr, err)
 	}
 }
 
 func unbanIP(ipStr string) {
+	if liveUEE != nil {
+		log.Printf("[UEE] refused legacy direct release write for %s", ipStr)
+		return
+	}
 	if err := (ueeKernelAdapter{}).Remove(ipStr); err != nil {
 		log.Printf("[BAN] release failed for %s: %v", ipStr, err)
 	}
