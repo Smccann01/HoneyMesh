@@ -86,6 +86,45 @@ func TestLegacyImportPreservesExpiryAndIsOneTime(t *testing.T) {
 	}
 }
 
+func TestLegacyImportRejectsRollbackWritesAfterCutover(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *sql.DB, time.Time){
+		"new ban": func(t *testing.T, db *sql.DB, end time.Time) {
+			if _, err := db.Exec(`INSERT INTO bans (ip,expires) VALUES (?,?)`, "192.0.2.19", end.Unix()); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"extended ban": func(t *testing.T, db *sql.DB, end time.Time) {
+			if _, err := db.Exec(`UPDATE bans SET expires=? WHERE ip=?`, end.Add(time.Hour).Unix(), "192.0.2.18"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"removed ban": func(t *testing.T, db *sql.DB, _ time.Time) {
+			if _, err := db.Exec(`DELETE FROM bans WHERE ip=?`, "192.0.2.18"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _, db := testEngine(t)
+			now := time.Now().Truncate(time.Second)
+			end := now.Add(5 * time.Hour)
+			if _, err := db.Exec(`CREATE TABLE bans (ip TEXT PRIMARY KEY, expires INTEGER)`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO bans (ip,expires) VALUES (?,?)`, "192.0.2.18", end.Unix()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.ImportLegacyBans(now); err != nil {
+				t.Fatal(err)
+			}
+			change(t, db, end)
+			if _, err := e.ImportLegacyBans(now); err == nil {
+				t.Fatal("RC4 accepted changed legacy bans after cutover marker")
+			}
+		})
+	}
+}
+
 func TestSchemaUpgradeAddsProvenanceColumns(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
