@@ -16,3 +16,7 @@ go build ./...
 Package build and verification scripts are in `tools/`. The [rc2 protocol test report](docs/releases/2.3.6-rc2/protocol-amd64-3node/TEST-REPORT.md) records three-node AMD64 federation and TCP, UDP, and ICMP checks. The [rc1 test and security report](docs/releases/2.3.6-rc1/TEST-AND-SECURITY-REPORT.md) records earlier package, upgrade, native ARM64, vulnerability, reboot, and certificate checks; Arm64 was not rebuilt or retested for rc2. See [ARCHITECTURE.md](ARCHITECTURE.md) for architecture.
 
 Production signing keys, credentials, and runtime configuration are not included in this repository.
+
+# Automatic local detection TTL
+
+`security.automatic_ban_ttl_seconds` controls the lifetime of new local detector grants, including trap, watchdog, scan, and fingerprint detections. The default is 900 seconds (15 minutes); an explicit value must be between 30 and 86,400 seconds. Invalid values stop startup with a configuration error. This setting does not change manual, application, trusted mesh, or Exchange grants. A TEST-mode detection records evidence without applying a ban. Existing grants retain their recorded expiration when the setting changes.
