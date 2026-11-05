@@ -12,7 +12,15 @@ import (
 
 	"honeymesh/internal/banownership"
 	"honeymesh/internal/enforcementengine"
+	"honeymesh/internal/license"
 )
+
+func testOperatorPaidLicense(t *testing.T) {
+	t.Helper()
+	tier, valid, expiry, nodes := license.Tier(), license.Valid(), license.ExpiresAt(), license.MaxNodes()
+	license.SetStateForTesting(license.TierPro, true, time.Now().Add(time.Hour), 1)
+	t.Cleanup(func() { license.SetStateForTesting(tier, valid, expiry, nodes) })
+}
 
 type failedOperatorKernel struct{}
 
@@ -38,6 +46,7 @@ func operatorAPIRequest(handler http.HandlerFunc, path, body, token, origin stri
 }
 
 func TestOperatorGrantAPIIsScopedAcrossAddressFamilies(t *testing.T) {
+	testOperatorPaidLicense(t)
 	for _, ip := range []string{"8.8.8.8", "2001:4860:4860::8888"} {
 		t.Run(ip, func(t *testing.T) {
 			database, err := sql.Open("sqlite", ":memory:")
@@ -106,6 +115,10 @@ func TestOperatorGrantAPIIsScopedAcrossAddressFamilies(t *testing.T) {
 			if got := operatorAPIRequest(apiOperatorGrantRelease, "/api/enforcement/operator-grants/release", `{"ip":"`+ip+`","grant_id":"detection"}`, config.AdminToken, ""); got.Code != http.StatusBadRequest {
 				t.Fatalf("other-owner release status=%d", got.Code)
 			}
+			license.SetStateForTesting(license.TierFree, false, time.Time{}, 0)
+			if got := operatorAPIRequest(apiOperatorGrants, "/api/enforcement/operator-grants", body, config.AdminToken, ""); got.Code != http.StatusForbidden {
+				t.Fatalf("unlicensed create status=%d", got.Code)
+			}
 			released := operatorAPIRequest(apiOperatorGrantRelease, "/api/enforcement/operator-grants/release", `{"ip":"`+ip+`","grant_id":"`+result.GrantID+`"}`, config.AdminToken, "")
 			if released.Code != http.StatusOK || !kernel.active[ip] {
 				t.Fatalf("scoped release status=%d kernel=%v", released.Code, kernel.active)
@@ -122,17 +135,24 @@ func TestOperatorGrantAPIIsScopedAcrossAddressFamilies(t *testing.T) {
 			if kernel.active[ip] {
 				t.Fatal("final owner removal did not release kernel rule")
 			}
+			license.SetStateForTesting(license.TierPro, true, time.Now().Add(time.Hour), 1)
 		})
 	}
 }
 
 func TestOperatorContractAndProtectedSource(t *testing.T) {
+	testOperatorPaidLicense(t)
 	previousToken, previousBind := config.AdminToken, config.BindIP
 	defer func() { config.AdminToken, config.BindIP = previousToken, previousBind }()
 	config.AdminToken, config.BindIP = "operator-api-test-token", "8.8.8.8"
 	contract := operatorAPIRequest(apiEnforcementContract, "/api/enforcement/contract", "", config.AdminToken, "")
 	if contract.Code != http.StatusOK || !strings.Contains(contract.Body.String(), `"contract_version":1`) {
 		t.Fatalf("contract status=%d body=%s", contract.Code, contract.Body.String())
+	}
+	license.SetStateForTesting(license.TierFree, false, time.Time{}, 0)
+	contract = operatorAPIRequest(apiEnforcementContract, "/api/enforcement/contract", "", config.AdminToken, "")
+	if contract.Code != http.StatusOK || !strings.Contains(contract.Body.String(), `"operator_grants":false`) {
+		t.Fatalf("unlicensed contract status=%d body=%s", contract.Code, contract.Body.String())
 	}
 	if _, valid := operatorSource("8.8.8.8"); valid {
 		t.Fatal("dashboard bind source must be protected")
@@ -143,6 +163,7 @@ func TestOperatorContractAndProtectedSource(t *testing.T) {
 }
 
 func TestOperatorGrantReportsPendingAfterKernelFailure(t *testing.T) {
+	testOperatorPaidLicense(t)
 	database, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
