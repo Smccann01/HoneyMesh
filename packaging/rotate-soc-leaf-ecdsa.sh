@@ -39,10 +39,33 @@ cmp "$work/cert.pub" "$work/key.pub" >/dev/null
 
 install -m 0600 "$work/next.key" "$node_dir/node.key"
 install -m 0644 "$work/next.crt" "$node_dir/node.crt"
+chown --reference="$work/previous.key" "$node_dir/node.key"
+chmod --reference="$work/previous.key" "$node_dir/node.key"
+chown --reference="$work/previous.crt" "$node_dir/node.crt"
+chmod --reference="$work/previous.crt" "$node_dir/node.crt"
 if [ "${HM_NO_RESTART:-0}" != 1 ]; then
-  if ! systemctl restart honeymesh || ! systemctl is-active --quiet honeymesh; then
+  ready=0
+  expected_fingerprint=$(openssl x509 -in "$work/next.crt" -noout -fingerprint -sha256)
+  if systemctl restart honeymesh; then
+    attempt=0
+    while [ "$attempt" -lt 10 ]; do
+      actual_fingerprint=$(echo | timeout 3 openssl s_client -connect 127.0.0.1:8443 -servername localhost 2>/dev/null |
+        openssl x509 -noout -fingerprint -sha256 2>/dev/null || true)
+      if systemctl is-active --quiet honeymesh && [ "$actual_fingerprint" = "$expected_fingerprint" ]; then
+        ready=1
+        break
+      fi
+      attempt=$((attempt + 1))
+      sleep 1
+    done
+  fi
+  if [ "$ready" != 1 ]; then
     install -m 0600 "$work/previous.key" "$node_dir/node.key"
     install -m 0644 "$work/previous.crt" "$node_dir/node.crt"
+    chown --reference="$work/previous.key" "$node_dir/node.key"
+    chmod --reference="$work/previous.key" "$node_dir/node.key"
+    chown --reference="$work/previous.crt" "$node_dir/node.crt"
+    chmod --reference="$work/previous.crt" "$node_dir/node.crt"
     systemctl restart honeymesh || true
     echo "HoneyMesh restart failed; previous leaf restored. Backup: $work" >&2
     exit 1
