@@ -93,6 +93,7 @@ build_one() {
   # Never package the operator's live config, admin token, mesh secret or TLS keys.
   install -m 0640 "$ROOT_DIR/packaging/honeymesh.community.json" "$stage/etc/honeymesh/honeymesh.json"
   install -m 0755 "$ROOT_DIR/packaging/init-local-certs.sh" "$stage/usr/share/honeymesh/init-local-certs.sh"
+  install -m 0755 "$ROOT_DIR/packaging/rotate-soc-leaf-ecdsa.sh" "$stage/usr/share/honeymesh/rotate-soc-leaf-ecdsa.sh"
   install -m 0755 "$ROOT_DIR/packaging/setup-service-state.sh" "$stage/usr/share/honeymesh/setup-service-state.sh"
   install -m 0755 "$ROOT_DIR/packaging/activate-service.sh" "$stage/usr/share/honeymesh/activate-service.sh"
   install -m 0644 "$ROOT_DIR/packaging/honeymesh.service" "$stage/usr/lib/systemd/system/honeymesh.service"

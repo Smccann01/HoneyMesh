@@ -15,15 +15,19 @@ fi
 
 umask 077
 mkdir -p "$ca_dir" "$node_dir"
-openssl req -x509 -newkey ed25519 -noenc -days 3650 \
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 3650 \
   -subj "/CN=HoneyMesh local CA" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign" \
   -keyout "$ca_dir/ca.key" -out "$ca_dir/ca.crt" >/dev/null 2>&1
-openssl req -new -newkey ed25519 -noenc \
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
   -subj "/CN=honeymesh-node" \
   -keyout "$node_dir/node.key" -out "$node_dir/node.csr" >/dev/null 2>&1
 ext_file=$(mktemp)
 trap 'rm -f "$ext_file" "$node_dir/node.csr"' EXIT HUP INT TERM
 cat > "$ext_file" <<'EOF'
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
 subjectAltName=DNS:localhost,IP:127.0.0.1
 extendedKeyUsage=serverAuth,clientAuth
 EOF
