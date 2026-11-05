@@ -117,7 +117,7 @@ func apiEnforcementContract(w http.ResponseWriter, r *http.Request) {
 		"operator_grants":  premiumFeaturesEnabled(),
 		"scoped_release":   true,
 		"min_ttl_seconds":  30,
-		"max_ttl_seconds":  300,
+		"max_ttl_seconds":  86400,
 	})
 }
 
@@ -152,7 +152,7 @@ func apiOperatorGrants(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip, valid := operatorSource(req.IP)
-	if !valid || req.TTLSeconds < 30 || req.TTLSeconds > 300 || len(req.Reason) > 120 || strings.ContainsAny(req.Reason, "\r\n\x00") {
+	if !valid || req.TTLSeconds < 30 || req.TTLSeconds > 86400 || len(req.Reason) > 120 || strings.ContainsAny(req.Reason, "\r\n\x00") {
 		http.Error(w, "invalid or protected source, duration, or reason", http.StatusBadRequest)
 		return
 	}

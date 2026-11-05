@@ -136,6 +136,22 @@ func TestOperatorGrantAPIIsScopedAcrossAddressFamilies(t *testing.T) {
 				t.Fatal("final owner removal did not release kernel rule")
 			}
 			license.SetStateForTesting(license.TierPro, true, time.Now().Add(time.Hour), 1)
+			longGrant := operatorAPIRequest(apiOperatorGrants, "/api/enforcement/operator-grants",
+				`{"ip":"`+ip+`","ttl_seconds":86400}`, config.AdminToken, "")
+			if longGrant.Code != http.StatusOK {
+				t.Fatalf("24-hour create status=%d body=%s", longGrant.Code, longGrant.Body.String())
+			}
+			var longResult struct {
+				GrantID string `json:"grant_id"`
+			}
+			if err := json.Unmarshal(longGrant.Body.Bytes(), &longResult); err != nil || longResult.GrantID == "" {
+				t.Fatalf("24-hour create result=%+v err=%v", longResult, err)
+			}
+			longRelease := operatorAPIRequest(apiOperatorGrantRelease, "/api/enforcement/operator-grants/release",
+				`{"ip":"`+ip+`","grant_id":"`+longResult.GrantID+`"}`, config.AdminToken, "")
+			if longRelease.Code != http.StatusOK {
+				t.Fatalf("24-hour release status=%d", longRelease.Code)
+			}
 		})
 	}
 }
