@@ -191,7 +191,11 @@ POSTRM
 
   if has_cmd dpkg-deb; then
     echo "[pack] $deb_out"
-    dpkg-deb --build "$stage" "$deb_out" >/dev/null
+    dpkg-deb --root-owner-group --build "$stage" "$deb_out" >/dev/null
+    if dpkg-deb -c "$deb_out" | awk '$2 != "root/root" { bad = 1 } END { exit !bad }'; then
+      echo "ERROR: Debian package contains a non-root-owned entry" >&2
+      exit 1
+    fi
   else
     echo "[skip] dpkg-deb not found, skipping .deb for $goarch"
   fi
@@ -240,7 +244,11 @@ INSTALL
   chmod 0755 "$tar_stage/install.sh"
 
   echo "[pack] $tar_out"
-  (cd "$TMP_DIR" && tar -czf "$tar_out" "$root_name")
+  (cd "$TMP_DIR" && tar --owner=0 --group=0 --numeric-owner -czf "$tar_out" "$root_name")
+  if tar --numeric-owner -tvf "$tar_out" | awk '$2 != "0/0" { bad = 1 } END { exit !bad }'; then
+    echo "ERROR: tar package contains a non-root-owned entry" >&2
+    exit 1
+  fi
 
   if has_cmd rpmbuild; then
     local rpm_root="$TMP_DIR/rpmbuild_${goarch}"
