@@ -123,6 +123,7 @@ func NewWithEnforcement(db *sql.DB, kernel Kernel, enabled bool) (*Engine, error
 		kernel_error TEXT NOT NULL DEFAULT '',
 		override_active INTEGER NOT NULL DEFAULT 0
 	);
+	CREATE INDEX IF NOT EXISTS idx_enforcement_decision_audit_ip_id ON enforcement_decision_audit(ip,id);
 	CREATE TABLE IF NOT EXISTS enforcement_migrations (
 		name TEXT PRIMARY KEY,
 		completed_at_ns INTEGER NOT NULL
