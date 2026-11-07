@@ -65,6 +65,9 @@ func getBanDuration() time.Duration {
 // ─────────────────────────────────────────────
 
 func shouldEnforce(ip string, severity int) bool {
+	if !premiumFeaturesEnabled() {
+		return false
+	}
 	if Mode() == ModeTest {
 		return false
 	}

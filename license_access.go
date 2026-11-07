@@ -111,6 +111,11 @@ func clearRemoteNetworkState() {
 }
 
 func handleLicenseRuntimeStateChange() {
+	if !premiumFeaturesEnabled() && Mode() != ModeTest {
+		if err := SetMode(ModeTest); err != nil {
+			log.Printf("[LICENSE] could not return to TEST after entitlement loss: %v", err)
+		}
+	}
 	if !premiumFeaturesEnabled() {
 		if config.TrustedNetworkSharingEnabled {
 			log.Printf("[LICENSE] Pro inactive; disabling NetTools Cloud Sharing")
