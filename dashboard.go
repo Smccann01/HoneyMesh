@@ -1354,7 +1354,7 @@ func apiLicenseInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	li.Tier = licenseDisplayName()
-	if !premiumFeaturesEnabled() {
+	if !localEnforcementEnabled() {
 		li.ExpiresAt = ""
 		li.MaxNodes = 0
 	}

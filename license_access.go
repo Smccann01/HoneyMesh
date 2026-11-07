@@ -11,6 +11,10 @@ func premiumFeaturesEnabled() bool {
 	return license.PremiumEnabled()
 }
 
+func localEnforcementEnabled() bool {
+	return license.CanEnforce()
+}
+
 func trustedNetworkSharingEnabled() bool {
 	return premiumFeaturesEnabled() && config.TrustedNetworkSharingEnabled
 }
@@ -23,12 +27,18 @@ func effectiveLicenseTier() string {
 	if premiumFeaturesEnabled() {
 		return license.TierPro
 	}
+	if localEnforcementEnabled() && license.Tier() == license.TierFirewall {
+		return license.TierFirewall
+	}
 	return license.TierFree
 }
 
 func licenseDisplayName() string {
 	if effectiveLicenseTier() == license.TierPro {
 		return "Pro"
+	}
+	if effectiveLicenseTier() == license.TierFirewall {
+		return "Firewall"
 	}
 	return "Community"
 }
@@ -111,7 +121,7 @@ func clearRemoteNetworkState() {
 }
 
 func handleLicenseRuntimeStateChange() {
-	if !premiumFeaturesEnabled() && Mode() != ModeTest {
+	if !localEnforcementEnabled() && Mode() != ModeTest {
 		if err := SetMode(ModeTest); err != nil {
 			log.Printf("[LICENSE] could not return to TEST after entitlement loss: %v", err)
 		}

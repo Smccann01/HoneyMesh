@@ -169,7 +169,7 @@ func apiEnforcementPreview(w http.ResponseWriter, r *http.Request) {
 	if Mode() == ModeTest {
 		blockers = append(blockers, "test_mode")
 	}
-	if !premiumFeaturesEnabled() {
+	if !localEnforcementEnabled() {
 		blockers = append(blockers, "paid_host_entitlement_required")
 	}
 	if !decision.XDPAttached {
