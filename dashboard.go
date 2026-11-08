@@ -1288,7 +1288,7 @@ func apiHealth(w http.ResponseWriter, r *http.Request) {
 		"status":                              "ok",
 		"node":                                config.NodeName,
 		"mode":                                Mode().String(),
-		"enforce_allowed":                     true,
+		"enforce_allowed":                     localEnforcementEnabled(),
 		"node_identity_established":           nodeIdentityReady(),
 		"node_id":                             currentNodeIdentity().NodeID,
 		"license_tier":                        effectiveLicenseTier(),
@@ -1354,7 +1354,7 @@ func apiLicenseInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	li.Tier = licenseDisplayName()
-	if !premiumFeaturesEnabled() {
+	if !localEnforcementEnabled() {
 		li.ExpiresAt = ""
 		li.MaxNodes = 0
 	}

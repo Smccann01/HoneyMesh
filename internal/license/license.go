@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	TierFree = "free"
-	TierPro  = "pro"
+	TierFree     = "free"
+	TierFirewall = "firewall"
+	TierPro      = "pro"
 )
 
 var stateMu sync.RWMutex
@@ -78,13 +79,19 @@ func SetClusterID(id string) error {
 
 // CanEnforce returns true if enforcement is allowed (stub = always true)
 func CanEnforce() bool {
-	return PremiumEnabled()
+	stateMu.RLock()
+	defer stateMu.RUnlock()
+	return (tier == TierPro || tier == TierFirewall) && activeLocked()
 }
 
 func PremiumEnabled() bool {
 	stateMu.RLock()
 	defer stateMu.RUnlock()
-	return tier == TierPro && licenseValid && clockOK()
+	return tier == TierPro && activeLocked()
+}
+
+func activeLocked() bool {
+	return licenseValid && clockOK() && !licenseExpiresAt.IsZero() && time.Now().Before(licenseExpiresAt)
 }
 
 func Invalidate() {
@@ -135,6 +142,8 @@ func NormalizeTier(t string) string {
 	switch strings.TrimSpace(strings.ToLower(t)) {
 	case "pro", "enterprise":
 		return TierPro
+	case "firewall":
+		return TierFirewall
 	case "community", "free", "trial", "":
 		return TierFree
 	default:
@@ -151,7 +160,7 @@ func ExpiresAt() time.Time {
 func Valid() bool {
 	stateMu.RLock()
 	defer stateMu.RUnlock()
-	return licenseValid && clockOK()
+	return activeLocked()
 }
 
 // SetStateForTesting overrides in-memory license state for unit tests.

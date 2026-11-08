@@ -44,6 +44,41 @@ func TestTrustedNetworkSharingRequiresProOptIn(t *testing.T) {
 	}
 }
 
+func TestFirewallOnlyEntitlementKeepsMeshLocked(t *testing.T) {
+	previousFile := configFile
+	configFile = t.TempDir() + "/honeymesh.json"
+	defer func() { configFile = previousFile }()
+	config = Config{}
+	license.SetStateForTesting(license.TierFirewall, true, time.Now().Add(time.Hour), 1)
+	t.Cleanup(license.Invalidate)
+	if !localEnforcementEnabled() || premiumFeaturesEnabled() {
+		t.Fatal("Firewall tier must allow local enforcement without Pro entitlement")
+	}
+	if effectiveLicenseTier() != license.TierFirewall || licenseDisplayName() != "Firewall" {
+		t.Fatal("Firewall tier must identify itself separately from Pro")
+	}
+	setTrustedNetworkSharing(true)
+	setTrustedMeshNetwork(true)
+	if trustedNetworkSharingEnabled() || trustedMeshNetworkEnabled() || config.TrustedNetworkSharingEnabled || config.TrustedMeshNetworkEnabled {
+		t.Fatal("Firewall tier must not enable sharing or trusted mesh")
+	}
+	config.AdminToken = "firewall-contract-test"
+	req := httptest.NewRequest(http.MethodGet, "/api/enforcement/contract", nil)
+	req.Header.Set("X-Honey-Token", config.AdminToken)
+	rec := httptest.NewRecorder()
+	apiEnforcementContract(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Firewall contract status=%d", rec.Code)
+	}
+	var contract map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &contract); err != nil {
+		t.Fatal(err)
+	}
+	if contract["operator_grants"] != true {
+		t.Fatal("Firewall-only entitlement must expose local operator grants")
+	}
+}
+
 func TestSecurityAndHealthAPIsReflectLicenseState(t *testing.T) {
 	origConfigFile := configFile
 	configFile = t.TempDir() + "/honeymesh.json"

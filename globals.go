@@ -330,7 +330,7 @@ func Mode() ModeType {
 func SetMode(m ModeType) error {
 	modeTransitionMu.Lock()
 	defer modeTransitionMu.Unlock()
-	if m != ModeTest && !premiumFeaturesEnabled() {
+	if m != ModeTest && !localEnforcementEnabled() {
 		return errors.New("paid host license required for ENFORCE or LOCKDOWN")
 	}
 	banMutex.Lock()
