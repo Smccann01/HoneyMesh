@@ -36,6 +36,7 @@ func TestManualBanDurationBounds(t *testing.T) {
 }
 
 func TestManualBanRejectsTestModeAndInvalidTTL(t *testing.T) {
+	testPaidHostLicense(t)
 	previousMode := Mode()
 	previousToken := config.AdminToken
 	defer func() {

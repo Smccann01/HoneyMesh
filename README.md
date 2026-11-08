@@ -15,6 +15,8 @@ go build ./...
 
 Package build and verification scripts are in `tools/`. The [rc2 protocol test report](docs/releases/2.3.6-rc2/protocol-amd64-3node/TEST-REPORT.md) records three-node AMD64 federation and TCP, UDP, and ICMP checks. The [rc1 test and security report](docs/releases/2.3.6-rc1/TEST-AND-SECURITY-REPORT.md) records earlier package, upgrade, native ARM64, vulnerability, reboot, and certificate checks; Arm64 was not rebuilt or retested for rc2. See [ARCHITECTURE.md](ARCHITECTURE.md) for architecture.
 
+The source-level [enforcement decision API candidate](docs/ENFORCEMENT_DECISION_API.md) adds authenticated exact-IP explanation, a read-only operator-grant scope preview, and bounded UEE reconciliation history. It requires a newly signed agent build and host validation before customer use.
+
 Production signing keys, credentials, and runtime configuration are not included in this repository.
 
 # Automatic local detection TTL

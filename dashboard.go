@@ -59,6 +59,9 @@ func startSecureDashboard(port string) (*http.Server, error) {
 	mux.HandleFunc("/api/bans", apiBans)
 	mux.HandleFunc("/api/bans/meta", apiBansMeta)
 	mux.HandleFunc("/api/enforcement/grants", apiEnforcementGrants)
+	mux.HandleFunc("/api/enforcement/decision", apiEnforcementDecision)
+	mux.HandleFunc("/api/enforcement/history", apiEnforcementHistory)
+	mux.HandleFunc("/api/enforcement/preview", apiEnforcementPreview)
 	mux.HandleFunc("/api/enforcement/contract", apiEnforcementContract)
 	mux.HandleFunc("/api/enforcement/operator-grants", apiOperatorGrants)
 	mux.HandleFunc("/api/enforcement/operator-grants/release", apiOperatorGrantRelease)
@@ -1285,7 +1288,7 @@ func apiHealth(w http.ResponseWriter, r *http.Request) {
 		"status":                              "ok",
 		"node":                                config.NodeName,
 		"mode":                                Mode().String(),
-		"enforce_allowed":                     true,
+		"enforce_allowed":                     localEnforcementEnabled(),
 		"node_identity_established":           nodeIdentityReady(),
 		"node_id":                             currentNodeIdentity().NodeID,
 		"license_tier":                        effectiveLicenseTier(),
@@ -1351,7 +1354,7 @@ func apiLicenseInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	li.Tier = licenseDisplayName()
-	if !premiumFeaturesEnabled() {
+	if !localEnforcementEnabled() {
 		li.ExpiresAt = ""
 		li.MaxNodes = 0
 	}

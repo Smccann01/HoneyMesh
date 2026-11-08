@@ -251,6 +251,9 @@ func recordTrapHit(ip string) bool {
 // ─────────────────────────────────────────────
 
 func triggerBan(ip, targetIP, target, service, category, reason string, entropy float64, severity int, iface string, duration time.Duration) error {
+	if !localEnforcementEnabled() {
+		return nil
+	}
 	ip = normalizeIPKey(ip)
 	if ip == "" || isWhitelisted(ip) {
 		return nil
@@ -274,7 +277,7 @@ func triggerBan(ip, targetIP, target, service, category, reason string, entropy 
 	}
 	banMutex.Lock()
 	// A mode transition may have happened after policyBan checked Mode().
-	if Mode() == ModeTest {
+	if Mode() == ModeTest || !localEnforcementEnabled() {
 		banMutex.Unlock()
 		return nil
 	}
@@ -448,6 +451,11 @@ func startBanCleanup(shutdown chan struct{}) {
 }
 
 func cleanupBans() {
+	if Mode() != ModeTest && !localEnforcementEnabled() {
+		if err := SetMode(ModeTest); err != nil {
+			log.Printf("[LICENSE] could not return to TEST after entitlement loss: %v", err)
+		}
+	}
 	now := time.Now()
 	changed := false
 
