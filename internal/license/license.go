@@ -76,9 +76,10 @@ func SetClusterID(id string) error {
 	return os.WriteFile(clusterIDFile, []byte(id), 0600)
 }
 
-// CanEnforce returns true if enforcement is allowed (stub = always true)
+// CanEnforce reports that local enforcement is available to community builds.
+// Operator mode and scoped authorization still determine each action.
 func CanEnforce() bool {
-	return PremiumEnabled()
+	return true
 }
 
 func PremiumEnabled() bool {

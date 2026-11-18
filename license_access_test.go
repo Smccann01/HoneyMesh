@@ -35,8 +35,12 @@ func TestTrustedNetworkSharingRequiresExplicitOptIn(t *testing.T) {
 		t.Fatal("pro tier with opt-in should enable trusted network sharing")
 	}
 
+	config.TrustedMeshNetworkEnabled = true
 	license.Invalidate()
 	handleLicenseRuntimeStateChange()
+	if !trustedMeshNetworkEnabled() {
+		t.Fatal("legacy license expiration must not disable community mesh opt-in")
+	}
 	if premiumFeaturesEnabled() {
 		t.Fatal("downgraded or invalid license should disable premium features")
 	}
@@ -60,8 +64,8 @@ func TestSecurityAndHealthAPIsReflectLicenseState(t *testing.T) {
 	remoteBanCache = map[string]time.Time{}
 	remoteBanSources = map[string]map[string]struct{}{}
 
-	if !strings.Contains(dashboardHTML, "Available in Pro") {
-		t.Fatal("dashboard should advertise Pro-only premium features")
+	if !strings.Contains(dashboardHTML, "Requires explicit mesh TLS trust and operator opt-in") {
+		t.Fatal("dashboard should explain community mesh trust requirements")
 	}
 	if !strings.Contains(dashboardHTML, "JA4 / JA3 LEGACY") {
 		t.Fatal("dashboard should expose JA4-first fingerprint labels")

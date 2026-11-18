@@ -1,7 +1,6 @@
 package main
 
 import (
-	"log"
 	"time"
 
 	"honeymesh/internal/license"
@@ -16,7 +15,7 @@ func trustedNetworkSharingEnabled() bool {
 }
 
 func trustedMeshNetworkEnabled() bool {
-	return premiumFeaturesEnabled() && config.TrustedMeshNetworkEnabled
+	return config.TrustedMeshNetworkEnabled
 }
 
 func effectiveLicenseTier() string {
@@ -40,10 +39,6 @@ func syncLicenseConfigState() {
 		config.LicenseTier = tier
 		changed = true
 	}
-	if !premiumFeaturesEnabled() && config.TrustedMeshNetworkEnabled {
-		config.TrustedMeshNetworkEnabled = false
-		changed = true
-	}
 	if changed {
 		saveConfig()
 	}
@@ -62,9 +57,6 @@ func setTrustedNetworkSharing(enabled bool) bool {
 }
 
 func setTrustedMeshNetwork(enabled bool) bool {
-	if !premiumFeaturesEnabled() {
-		enabled = false
-	}
 	if config.TrustedMeshNetworkEnabled == enabled {
 		applyTrustedMeshNetworkState()
 		return false
@@ -104,12 +96,6 @@ func clearRemoteNetworkState() {
 }
 
 func handleLicenseRuntimeStateChange() {
-	if !premiumFeaturesEnabled() {
-		if config.TrustedMeshNetworkEnabled {
-			log.Printf("[LICENSE] Pro inactive; disabling Trusted Mesh Networks")
-		}
-		config.TrustedMeshNetworkEnabled = false
-	}
 	syncLicenseConfigState()
 	applyTrustedMeshNetworkState()
 }

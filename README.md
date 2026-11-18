@@ -2,7 +2,7 @@
 
 HoneyMesh 2.3.6 Iron Hive release candidate source code. The GitHub release is a **prerelease**; production rollout is a separate decision.
 
-The current source permits free local ENFORCE/LOCKDOWN modes and scoped operator grants. TEST remains the initial mode. Self-hosted Exchange enrollment uses an admin-issued, one-use token and explicit opt-in; community feed records are observation-only. These source changes have not been packaged or VM-qualified for a public release.
+The current source permits free local ENFORCE/LOCKDOWN modes and scoped operator grants. TEST remains the initial mode. Self-hosted Exchange enrollment uses an admin-issued, one-use token and explicit opt-in; community feed records are observation-only. Direct mesh participation is also available without a paid license when the operator configures a shared cluster ID, explicit mutual TLS trust, and mesh opt-in. Peers still sign defense signals, and local policy decides enforcement. These source changes have not been packaged or VM-qualified for a public release.
 
 Download the AMD64 package-lifecycle candidate from [2.3.6-rc3](https://github.com/Smccann01/HoneyMesh/releases/tag/v2.3.6-rc3). The [rc3 release notes](docs/releases/2.3.6-rc3/RELEASE-NOTES.md) document the install/remove and upgrade checks. The [2.3.6-rc2 release](https://github.com/Smccann01/HoneyMesh/releases/tag/v2.3.6-rc2) retains the measured three-node federation proof. The rc2 package fixed the federation trust-lock deadlock and accepts licenses from the updated [license generator](tools/license-keygen/README.md).
 

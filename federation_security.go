@@ -255,7 +255,7 @@ func currentPeerCapability() mesh.PeerCapability {
 	if trustedMeshNetworkEnabled() {
 		cap.Capabilities = append(cap.Capabilities, "trusted_network_sharing")
 	}
-	if lf, err := license.Load("license.json"); err == nil {
+	if lf, err := license.Load("license.json"); err == nil && premiumFeaturesEnabled() {
 		cap.ClusterID = lf.ClusterID
 		cap.TenantID = lf.ClusterID
 		cap.LicenseTier = license.NormalizeTier(lf.Tier)
@@ -275,8 +275,6 @@ func validatePeerCapability(cap mesh.PeerCapability) error {
 		reason = "invalid_publisher_identity"
 	case !cap.TrustedNetworkSharing:
 		reason = "sharing_disabled"
-	case license.NormalizeTier(cap.LicenseTier) != license.TierPro:
-		reason = "invalid_license"
 	case !containsString(cap.Capabilities, "trusted_network_sharing"):
 		reason = "invalid_license"
 	}
@@ -302,12 +300,25 @@ func validatePeerCapability(cap mesh.PeerCapability) error {
 }
 
 func defaultVerifyPeerLicenseClaim(cap mesh.PeerCapability) error {
+	localCluster := strings.TrimSpace(license.GetOrGenerateClusterID())
+	peerCluster := strings.TrimSpace(cap.ClusterID)
+	if localCluster == "" || peerCluster == "" {
+		return fmt.Errorf("cluster identity required")
+	}
+	if peerCluster != localCluster && !trustedMeshNetworkClusterAllowed(peerCluster) {
+		return fmt.Errorf("cluster mismatch")
+	}
+	if license.NormalizeTier(cap.LicenseTier) == license.TierFree {
+		// Community peers use operator-managed mTLS trust and signed signals.
+		// A legacy publisher license is unnecessary for self-hosted mesh.
+		return nil
+	}
 	expiresAt, err := time.Parse(time.RFC3339, cap.LicenseExpiresAt)
 	if err != nil {
 		return fmt.Errorf("invalid license expiry")
 	}
 	lf := &license.LicenseFile{
-		ClusterID: cap.ClusterID,
+		ClusterID: peerCluster,
 		ExpiresAt: expiresAt,
 		MaxNodes:  cap.LicenseMaxNodes,
 		Tier:      cap.LicenseTier,
@@ -318,10 +329,6 @@ func defaultVerifyPeerLicenseClaim(cap mesh.PeerCapability) error {
 	}
 	if !expiresAt.IsZero() && federationNow().After(expiresAt) {
 		return fmt.Errorf("license expired")
-	}
-	localCluster := license.GetOrGenerateClusterID()
-	if localCluster != "" && cap.ClusterID != "" && cap.ClusterID != localCluster && !trustedMeshNetworkClusterAllowed(cap.ClusterID) {
-		return fmt.Errorf("cluster mismatch")
 	}
 	return nil
 }

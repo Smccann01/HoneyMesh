@@ -894,10 +894,6 @@ func apiTrusted(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if !premiumFeaturesEnabled() {
-		http.Error(w, "available in pro", http.StatusForbidden)
-		return
-	}
 	if !trustedMeshNetworkEnabled() {
 		http.Error(w, "trusted mesh participation is off", http.StatusForbidden)
 		return
@@ -937,10 +933,6 @@ func apiMeshJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	if !isOriginAllowed(r) {
 		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	if !premiumFeaturesEnabled() {
-		http.Error(w, "available in pro", http.StatusForbidden)
 		return
 	}
 	if !trustedMeshNetworkEnabled() {
@@ -993,10 +985,6 @@ func apiMeshInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	if !isOriginAllowed(r) {
 		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	if !premiumFeaturesEnabled() {
-		http.Error(w, "available in pro", http.StatusForbidden)
 		return
 	}
 	if !trustedMeshNetworkEnabled() {
@@ -2646,7 +2634,7 @@ var dashboardHTML = `
                         <input id="trusted-network-sharing" type="checkbox" />
                         SHARE ATTACK DATA WITH NETTOOLS.CLOUD
                     </label>
-                    <div id="trusted-network-sharing-note" style="font-size:0.72rem;color:#7a88a9;margin-top:8px;">Available in Pro. Upgrade to Pro to unlock all premium features.</div>
+                    <div id="trusted-network-sharing-note" style="font-size:0.72rem;color:#7a88a9;margin-top:8px;">Available in Community mode with an operator-managed Exchange.</div>
                     <div style="margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                         <button class="btn btn-accent" onclick="saveTrustedSharingToggle()">SAVE SHARING</button>
                         <div id="trusted-network-sharing-status" style="font-size:0.72rem;color:#9aa7c7;">Sharing is currently off.</div>
@@ -2674,7 +2662,7 @@ var dashboardHTML = `
                         <input id="trusted-mesh-network" type="checkbox" />
                         ALLOW THIS NODE TO JOIN TRUSTED MESH NETWORKS
                     </label>
-                    <div id="trusted-mesh-network-note" style="font-size:0.72rem;color:#7a88a9;margin-top:8px;">Available in Pro. Upgrade to Pro to unlock mesh participation.</div>
+                    <div id="trusted-mesh-network-note" style="font-size:0.72rem;color:#7a88a9;margin-top:8px;">Requires explicit mesh TLS trust and operator opt-in.</div>
                     <div style="margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                         <button class="btn btn-accent" onclick="saveTrustedMeshToggle()">SAVE MESH</button>
                         <div id="trusted-mesh-network-status" style="font-size:0.72rem;color:#9aa7c7;">Trusted mesh participation is currently off.</div>
@@ -2798,11 +2786,11 @@ var dashboardHTML = `
                 if (allowBase) allowBase.checked = !!res.allowlist_base;
                 if (sharing) {
                     sharing.checked = !!res.trusted_network_sharing_enabled;
-                    sharing.disabled = !res.premium_enabled;
+                    sharing.disabled = false;
                 }
                 if (meshToggle) {
                     meshToggle.checked = !!res.trusted_mesh_network_enabled;
-                    meshToggle.disabled = !res.premium_enabled;
+                    meshToggle.disabled = false;
                 }
                 renderSharingStatus(res.license_tier, !!res.premium_enabled, !!res.trusted_network_sharing_enabled, !!res.trusted_mesh_network_enabled);
             }
@@ -2897,21 +2885,17 @@ var dashboardHTML = `
             if (exchangeTrusted) exchangeTrusted.value = (res.exchange_trusted_clusters || []).join("\n");
             if (sharing) {
                 sharing.checked = !!res.trusted_network_sharing_enabled;
-                sharing.disabled = !res.premium_enabled;
+                sharing.disabled = false;
             }
             if (meshToggle) {
                 meshToggle.checked = !!res.trusted_mesh_network_enabled;
-                meshToggle.disabled = !res.premium_enabled;
+                meshToggle.disabled = false;
             }
             if (sharingNote) {
-                sharingNote.textContent = res.premium_enabled
-                    ? "When enabled, HoneyMesh machine-registers with the hidden NetTools.cloud exchange and starts syncing automatically."
-                    : "Upgrade to Pro to unlock NetTools.cloud sharing and all premium features.";
+                sharingNote.textContent = "Exchange sharing requires an operator-managed Exchange connection.";
             }
             if (meshNote) {
-                meshNote.textContent = res.premium_enabled
-                    ? "Trusted mesh participation is off by default and requires explicit opt-in."
-                    : "Upgrade to Pro to unlock trusted mesh participation.";
+                meshNote.textContent = "Trusted mesh participation is off by default and requires explicit TLS trust and opt-in.";
             }
             trustedMeshNetworksState = Array.isArray(res.trusted_mesh_networks) ? res.trusted_mesh_networks.slice() : [];
             lastExchangeKnownClusters = Array.isArray(res.exchange_known_clusters) ? res.exchange_known_clusters : [];
@@ -2968,11 +2952,11 @@ var dashboardHTML = `
                 if (exchangeTrusted) exchangeTrusted.value = (res.exchange_trusted_clusters || []).join("\n");
                 if (sharing) {
                     sharing.checked = !!res.trusted_network_sharing_enabled;
-                    sharing.disabled = !res.premium_enabled;
+                    sharing.disabled = false;
                 }
                 if (meshToggle) {
                     meshToggle.checked = !!res.trusted_mesh_network_enabled;
-                    meshToggle.disabled = !res.premium_enabled;
+                    meshToggle.disabled = false;
                 }
                 trustedMeshNetworksState = Array.isArray(res.trusted_mesh_networks) ? res.trusted_mesh_networks.slice() : [];
                 renderSharingStatus(res.license_tier, !!res.premium_enabled, !!res.trusted_network_sharing_enabled, !!res.trusted_mesh_network_enabled);
@@ -3043,12 +3027,6 @@ var dashboardHTML = `
             const licenseText = licenseLabel || "Community";
             const sharingText = sharingEnabled ? "Enabled" : "Off";
             const meshText = meshEnabled ? "Enabled" : "Off";
-            if (!premiumEnabled) {
-                if (status) status.textContent = "License: " + licenseText + " • NetTools.cloud Sharing: Off • Trusted Mesh Networks: Off • Upgrade to Pro to unlock shared defense features.";
-                if (modalStatus) modalStatus.textContent = "Upgrade to Pro to enable NetTools.cloud sharing.";
-                if (meshModalStatus) meshModalStatus.textContent = "Upgrade to Pro to enable trusted mesh participation.";
-                return;
-            }
             if (status) status.textContent = "License: " + licenseText + " • NetTools.cloud Sharing: " + sharingText + " • Trusted Mesh Networks: " + meshText;
             if (modalStatus) {
                 modalStatus.textContent = sharingEnabled
@@ -3810,17 +3788,9 @@ var dashboardHTML = `
             const sharing = document.getElementById('sharing-status') || document.createElement('div');
             sharing.id = 'sharing-status';
             box.replaceChildren(status, sharing);
-            if (!lastHealth.premium_enabled) {
-                status.textContent = 'Trusted HoneyMesh Networks are locked.';
-                sharing.textContent = 'License: Community • NetTools.cloud Sharing: Off • Trusted Mesh Networks: Off • Upgrade to Pro to unlock shared defense features.';
-                const message = document.createElement('div');
-                message.textContent = 'Trusted mesh participation is available in Pro.';
-                box.appendChild(message);
-                return;
-            }
             if (!lastHealth.trusted_mesh_network_enabled) {
                 status.textContent = 'Trusted HoneyMesh network participation is inactive.';
-                sharing.textContent = 'License: Pro • NetTools.cloud Sharing: ' + (lastHealth.trusted_network_sharing_enabled ? 'Enabled' : 'Off') + ' • Trusted Mesh Networks: Off • Enable trusted mesh participation to join peer networks.';
+                sharing.textContent = 'License: ' + (lastHealth.license_label || 'Community') + ' • NetTools.cloud Sharing: ' + (lastHealth.trusted_network_sharing_enabled ? 'Enabled' : 'Off') + ' • Trusted Mesh Networks: Off • Enable trusted mesh participation to join peer networks.';
                 const message = document.createElement('div');
                 message.textContent = 'Trusted mesh participation is off.';
                 box.appendChild(message);
@@ -4031,7 +4001,7 @@ var dashboardHTML = `
 	                const joinBtn = document.getElementById('join-peer-btn');
                 const trustBtn = document.getElementById('trust-levels-btn');
                 const trustedBtn = document.getElementById('trusted-peers-btn');
-                const sharingControlsEnabled = !!health.premium_enabled;
+                const sharingControlsEnabled = true;
                 if (joinBtn) joinBtn.disabled = !health.trusted_mesh_network_enabled;
                 if (trustBtn) trustBtn.disabled = !sharingControlsEnabled;
                 if (trustedBtn) trustedBtn.disabled = !sharingControlsEnabled;

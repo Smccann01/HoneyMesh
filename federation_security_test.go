@@ -10,7 +10,7 @@ import (
 	"honeymesh/internal/mesh"
 )
 
-func TestValidatePeerCapabilityRequiresProSharing(t *testing.T) {
+func TestValidatePeerCapabilityAllowsCommunitySharing(t *testing.T) {
 	resetFederationSecurityState()
 	oldVerify := verifyPeerLicenseClaim
 	verifyPeerLicenseClaim = func(cap mesh.PeerCapability) error { return nil }
@@ -27,8 +27,8 @@ func TestValidatePeerCapabilityRequiresProSharing(t *testing.T) {
 		PublicKey:             base64.StdEncoding.EncodeToString(pub),
 		Capabilities:          []string{"trusted_network_sharing"},
 	}
-	if err := validatePeerCapability(freeCap); err == nil || err.Error() != "invalid_license" {
-		t.Fatalf("expected invalid_license for free capability, got %v", err)
+	if err := validatePeerCapability(freeCap); err != nil {
+		t.Fatalf("expected community capability to be accepted, got %v", err)
 	}
 
 	proNoShare := freeCap
@@ -36,6 +36,27 @@ func TestValidatePeerCapabilityRequiresProSharing(t *testing.T) {
 	proNoShare.TrustedNetworkSharing = false
 	if err := validatePeerCapability(proNoShare); err == nil || err.Error() != "sharing_disabled" {
 		t.Fatalf("expected sharing_disabled, got %v", err)
+	}
+}
+
+func TestCommunityPeerRequiresConfiguredClusterTrust(t *testing.T) {
+	previous := license.GetOrGenerateClusterID()
+	t.Chdir(t.TempDir())
+	if err := license.SetClusterID("community-cluster"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = license.SetClusterID(previous) })
+	cap := mesh.PeerCapability{ClusterID: "community-cluster", LicenseTier: license.TierFree}
+	if err := defaultVerifyPeerLicenseClaim(cap); err != nil {
+		t.Fatalf("same-cluster community peer rejected: %v", err)
+	}
+	cap.ClusterID = "other-cluster"
+	if err := defaultVerifyPeerLicenseClaim(cap); err == nil {
+		t.Fatal("untrusted community cluster accepted")
+	}
+	cap.ClusterID = ""
+	if err := defaultVerifyPeerLicenseClaim(cap); err == nil {
+		t.Fatal("peer without cluster identity accepted")
 	}
 }
 
