@@ -59,6 +59,7 @@ type exchangeConfigResponse struct {
 	TenantID           string `json:"tenantId"`
 	SharingEnabled     bool   `json:"sharingEnabled"`
 	ExchangeKillSwitch bool   `json:"exchangeKillSwitch"`
+	ReviewOnlyMode     bool   `json:"reviewOnlyMode"`
 	Plan               string `json:"plan"`
 	LicenseStatus      string `json:"licenseStatus"`
 	SyncWindowSeconds  int    `json:"syncWindowSeconds"`
@@ -96,8 +97,7 @@ func exchangeConfigured() bool {
 }
 
 func exchangeEnabled() bool {
-	return premiumFeaturesEnabled() &&
-		config.Exchange.Enabled &&
+	return config.Exchange.Enabled &&
 		trustedNetworkSharingEnabled() &&
 		exchangeConfigured()
 }
@@ -594,6 +594,11 @@ func registerWithExchange(baseURL, enrollToken string) error {
 	if baseURL == "" || enrollToken == "" {
 		return fmt.Errorf("exchange URL and enrollment token are required")
 	}
+	parsedURL, err := url.Parse(baseURL)
+	if err != nil || parsedURL.Host == "" || parsedURL.User != nil || parsedURL.RawQuery != "" || parsedURL.Fragment != "" ||
+		(parsedURL.Scheme != "https" && !(parsedURL.Scheme == "http" && (parsedURL.Hostname() == "localhost" || parsedURL.Hostname() == "127.0.0.1"))) {
+		return fmt.Errorf("exchange enrollment requires an HTTPS URL (HTTP is allowed only on loopback)")
+	}
 	ident := currentNodeIdentity()
 	payload := map[string]interface{}{
 		"id":                 ident.NodeID,
@@ -609,7 +614,7 @@ func registerWithExchange(baseURL, enrollToken string) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/nodes/register", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/hm/enroll", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -711,12 +716,12 @@ func syncNetToolsExchange() {
 		setExchangeStatus("NetTools.cloud config sync failed: %v", err)
 		return
 	}
-	if cfg.ExchangeKillSwitch || !cfg.SharingEnabled || cfg.Plan != "pro" || cfg.LicenseStatus != "active" {
+	if cfg.ExchangeKillSwitch || !cfg.SharingEnabled || cfg.LicenseStatus != "active" || (cfg.Plan != "pro" && cfg.Plan != "community") {
 		setExchangeStatus("NetTools.cloud sharing unavailable for tenant.")
 		return
 	}
 	if config.Exchange.PullSharedFeed {
-		if err := pullExchangeFeed(); err != nil {
+		if err := pullExchangeFeed(cfg.ReviewOnlyMode || cfg.Plan == "community"); err != nil {
 			setExchangeStatus("NetTools.cloud feed pull failed: %v", err)
 			return
 		}
@@ -748,7 +753,7 @@ func pullExchangeConfig() (exchangeConfigResponse, error) {
 	return out, nil
 }
 
-func pullExchangeFeed() error {
+func pullExchangeFeed(reviewOnly bool) error {
 	values := url.Values{}
 	values.Set("trustThreshold", strconv.Itoa(config.Exchange.TrustThreshold))
 	values.Set("limit", "64")
@@ -766,6 +771,9 @@ func pullExchangeFeed() error {
 	}
 	for _, record := range out.MergedFeed {
 		recordObservedExchangeCluster(record.ClusterID)
+		if reviewOnly {
+			continue
+		}
 		if !shouldApplyExchangeRecord(record) {
 			continue
 		}
@@ -782,7 +790,7 @@ func pullExchangeFeed() error {
 		if publisher != "" {
 			source = source + "/" + publisher
 		}
-		applyRemoteBanWithTTL(
+		applyRemoteBanWithIdentity(
 			record.AttackerIP,
 			reason,
 			[]string{source},
@@ -790,6 +798,7 @@ func pullExchangeFeed() error {
 			record.JA3Legacy,
 			ttl,
 			"NETTOOLS_EXCHANGE",
+			record.ID,
 		)
 		rememberExchangeFeedRecord(record.ID)
 	}

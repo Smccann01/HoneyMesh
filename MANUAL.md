@@ -13,7 +13,7 @@ HoneyMesh is a distributed defense platform built around three layers:
 
 - Local traps and analytics to observe hostile activity.
 - Kernel-speed enforcement through eBPF/XDP.
-- Optional Pro-only shared defense through HoneyMesh Exchange and trusted mesh participation.
+- Optional self-hosted Exchange observation feed and trusted mesh participation.
 
 HoneyMesh Exchange is a lightweight discovery and intelligence plane. It helps operators discover other HoneyMesh cluster IDs and receive shared attack intelligence when they explicitly opt in. Direct trust and peer federation still stay under operator control.
 
@@ -132,8 +132,8 @@ The dashboard and operator API require an admin token.
 
 Behavior:
 
-- If `admin_token` is empty, HoneyMesh generates one at startup.
-- The token is saved to the root-only configuration on first start. Read `admin_token` there as root; keep it out of logs and support messages.
+- If `admin_token` is empty, HoneyMesh generates a unique 256-bit token on first start.
+- The generated token is saved in private `runtime-state.json` (mode `0600`). Read `admin_token` there as root; keep it out of logs and support messages. Set `admin_token` in the operator configuration before first start only if you need to supply your own value.
 - API requests use the `X-Honey-Token` header.
 
 ---
@@ -142,14 +142,14 @@ Behavior:
 
 License tiers:
 
-- `COMMUNITY`: Local-only protection, local dashboard, local analytics, no Exchange participation, no trusted mesh participation.
+- `COMMUNITY`: Free local ENFORCE/LOCKDOWN protection, local dashboard and analytics, and optional self-hosted Exchange observation feed.
 - `PRO`: Community features plus premium dashboard controls, HoneyMesh Exchange opt-in, trusted mesh participation, and shared defense features.
 
 Important behavior:
 
-- Pro sharing features are off by default.
+- Sharing features are off by default.
 - Operators must explicitly enable them.
-- If the Pro license is invalid or expired, HoneyMesh disables Exchange and trusted mesh participation immediately.
+- A Pro license becoming invalid disables legacy trusted mesh participation. An explicitly opted-in self-hosted Exchange connection remains available.
 - HoneyMesh validates the signed license locally before enabling Pro-only capabilities.
 
 Current shared-defense model:

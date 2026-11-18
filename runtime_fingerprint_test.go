@@ -8,6 +8,7 @@ import (
 )
 
 func TestProcessEventJA4FirstDetection(t *testing.T) {
+	testPaidHostLicense(t)
 	resetFingerprintRuntimeState()
 	GlobalMode = ModeEnforce
 	config = Config{BindIP: "1.1.1.1", Traps: map[string]*TrapState{}}
@@ -35,6 +36,7 @@ func TestProcessEventJA4FirstDetection(t *testing.T) {
 }
 
 func TestProcessEventJA3FallbackDetection(t *testing.T) {
+	testPaidHostLicense(t)
 	resetFingerprintRuntimeState()
 	GlobalMode = ModeEnforce
 	config = Config{BindIP: "1.1.1.1", Traps: map[string]*TrapState{}}

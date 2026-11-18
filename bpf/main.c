@@ -53,6 +53,11 @@ struct scan_state {
     __u8  count;
 };
 
+struct drop_totals {
+    __u64 packets;
+    __u64 bytes;
+};
+
 // ─────────────────────────────────────────────
 // MAPS
 // ─────────────────────────────────────────────
@@ -70,6 +75,15 @@ struct {
     __type(key, struct in6_addr);
     __type(value, __u8);
 } ban_map_v6 SEC(".maps");
+
+// Exact-source ban drops only. Two fixed slots prevent traffic-controlled
+// cardinality growth; per-CPU values avoid contended packet-path atomics.
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 2);
+    __type(key, __u32);
+    __type(value, struct drop_totals);
+} ban_drop_totals SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_LPM_TRIE);
@@ -137,6 +151,13 @@ static __always_inline int is_banned(__u32 ip) {
 static __always_inline int is_banned_v6(struct in6_addr *ip6) {
     __u8 *flag = bpf_map_lookup_elem(&ban_map_v6, ip6);
     return flag != 0;
+}
+
+static __always_inline void count_ban_drop(__u32 family_slot, __u64 bytes) {
+    struct drop_totals *totals = bpf_map_lookup_elem(&ban_drop_totals, &family_slot);
+    if (!totals) return;
+    totals->packets++;
+    totals->bytes += bytes;
 }
 
 static __always_inline void record_scan(__u32 ip, __u16 port) {
@@ -244,6 +265,7 @@ int xdp_prog_func(struct xdp_md *ctx)
 
         // Ban check
         if (is_banned(src_ip)) {
+            count_ban_drop(0, (__u64)((unsigned char *)data_end - (unsigned char *)data));
             emit_event(ctx, src_ip, ip->daddr, 0, 0, ip->protocol, 1, 1);
             return XDP_DROP;
         }
@@ -278,6 +300,7 @@ int xdp_prog_func(struct xdp_md *ctx)
             return XDP_PASS;
 
         if (is_banned_v6(&ip6->saddr)) {
+            count_ban_drop(1, (__u64)((unsigned char *)data_end - (unsigned char *)data));
             emit_event_v6(ctx, &ip6->saddr, &ip6->daddr, 0, 0, ip6->nexthdr, 1, 1);
             return XDP_DROP;
         }

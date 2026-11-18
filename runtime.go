@@ -150,13 +150,13 @@ func analyzeEvent(e Event) {
 
 	// Watchdog traps: immediate ban when traffic hits the port (even if trap listener is off).
 	if t, ok := config.Traps[e.Target]; ok && t.Watchdog {
-		policyBan(e.Attacker, e.TargetIP, e.Target, e.Service, "WATCHDOG", "watchdog trap hit", e.Entropy, 3, e.Interface, getWatchdogDuration())
+		policyBan(e.Attacker, e.TargetIP, e.Target, e.Service, "WATCHDOG", "watchdog trap hit", e.Entropy, 3, e.Interface, getAutomaticBanDuration())
 		return
 	}
 
 	if e.Type == "TRAP" {
 		if recordTrapHit(e.Attacker) {
-			policyBan(e.Attacker, e.TargetIP, e.Target, e.Service, "TRAP_HIT", "honeypot trigger", e.Entropy, 2, e.Interface, getBanDuration())
+			policyBan(e.Attacker, e.TargetIP, e.Target, e.Service, "TRAP_HIT", "honeypot trigger", e.Entropy, 2, e.Interface, getAutomaticBanDuration())
 		}
 		return
 	}
@@ -164,19 +164,19 @@ func analyzeEvent(e Event) {
 	recordScan(e.Attacker, e.Target)
 
 	if e.Entropy > 4.5 {
-		policyBan(e.Attacker, e.TargetIP, e.Target, e.Service, "HIGH_ENTROPY", "payload anomaly", e.Entropy, 1, e.Interface, getBanDuration())
+		policyBan(e.Attacker, e.TargetIP, e.Target, e.Service, "HIGH_ENTROPY", "payload anomaly", e.Entropy, 1, e.Interface, getAutomaticBanDuration())
 		return
 	}
 
 	if e.JA4 != "" && isJA4Blacklisted(e.JA4) {
 		log.Printf("[JA4] matched ip=%s ja4=%s", e.Attacker, e.JA4)
-		policyBan(e.Attacker, e.TargetIP, e.Target, e.Service, "JA4_MATCH", "blacklisted tls fingerprint", e.Entropy, 2, e.Interface, getBanDuration())
+		policyBan(e.Attacker, e.TargetIP, e.Target, e.Service, "JA4_MATCH", "blacklisted tls fingerprint", e.Entropy, 2, e.Interface, getAutomaticBanDuration())
 		return
 	}
 
 	if e.JA3 != "" && isJA3Blacklisted(e.JA3) {
 		log.Printf("[JA3] matched ip=%s ja3=%s", e.Attacker, e.JA3)
-		policyBan(e.Attacker, e.TargetIP, e.Target, e.Service, "JA3_MATCH", "legacy blacklisted tls fingerprint", e.Entropy, 2, e.Interface, getBanDuration())
+		policyBan(e.Attacker, e.TargetIP, e.Target, e.Service, "JA3_MATCH", "legacy blacklisted tls fingerprint", e.Entropy, 2, e.Interface, getAutomaticBanDuration())
 		return
 	}
 }
@@ -215,7 +215,7 @@ func recordScan(ip string, port string) {
 	}
 
 	if len(scanCounts[ip]) >= threshold {
-		policyBan(ip, config.BindIP, "multi-port", "tcp", "PORT_SCAN", "multi-port scan", 0, 2, "kernel", getBanDuration())
+		policyBan(ip, config.BindIP, "multi-port", "tcp", "PORT_SCAN", "multi-port scan", 0, 2, "kernel", getAutomaticBanDuration())
 	}
 }
 
@@ -250,16 +250,13 @@ func recordTrapHit(ip string) bool {
 // BAN ORCHESTRATION
 // ─────────────────────────────────────────────
 
-func triggerBan(ip, targetIP, target, service, category, reason string, entropy float64, severity int, iface string, duration time.Duration) {
+func triggerBan(ip, targetIP, target, service, category, reason string, entropy float64, severity int, iface string, duration time.Duration) error {
 	ip = normalizeIPKey(ip)
 	if ip == "" || isWhitelisted(ip) {
-		return
+		return nil
 	}
 
 	exp := time.Now().Add(duration)
-	banMutex.Lock()
-	banExpirations[ip] = exp
-	banMutex.Unlock()
 
 	meta := BanMeta{
 		Reason:   reason,
@@ -275,12 +272,31 @@ func triggerBan(ip, targetIP, target, service, category, reason string, entropy 
 		meta.JA3 = ja3
 		addJA3Blacklist(ja3, duration)
 	}
+	banMutex.Lock()
+	// A mode transition may have happened after policyBan checked Mode().
+	if Mode() == ModeTest {
+		banMutex.Unlock()
+		return nil
+	}
+	if liveUEE != nil {
+		decision, err := ueeLocalGrant(ip, category, reason, exp)
+		if err != nil {
+			banMutex.Unlock()
+			log.Printf("[UEE] local grant failed ip=%s category=%s: %v", ip, category, err)
+			return err
+		}
+		exp = decision.ExpiresAt
+	} else {
+		banIP(ip)
+	}
+	banExpirations[ip] = exp
 	banMetaMu.Lock()
 	banMeta[ip] = meta
 	banMetaMu.Unlock()
-
-	banIP(ip)
-	persistBan(ip, exp)
+	banMutex.Unlock()
+	if liveUEE == nil {
+		persistBan(ip, exp)
+	}
 
 	if meta.JA4 != "" {
 		log.Printf("[BAN] %s blocked (%s) reason=%s ja4=%s ja3=%s", ip, category, reason, meta.JA4, meta.JA3)
@@ -308,11 +324,12 @@ func triggerBan(ip, targetIP, target, service, category, reason string, entropy 
 		})
 		if err != nil {
 			log.Printf("[MESH] Skipping trusted network publish ip=%s err=%v", ip, err)
-			return
+			return nil
 		}
 		go scp.BroadcastBan(signal)
 	}
 	go publishNetToolsBan(ip, targetIP, target, service, category, reason, meta, duration)
+	return nil
 }
 
 // ─────────────────────────────────────────────
@@ -417,7 +434,7 @@ func lastJA4ForIP(ip string) string {
 // ─────────────────────────────────────────────
 
 func startBanCleanup(shutdown chan struct{}) {
-	ticker := time.NewTicker(1 * time.Minute)
+	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 
 	for {
@@ -432,20 +449,42 @@ func startBanCleanup(shutdown chan struct{}) {
 
 func cleanupBans() {
 	now := time.Now()
+	changed := false
 
 	banMutex.Lock()
+	if liveUEE != nil {
+		if err := liveUEE.Sweep(now); err != nil {
+			log.Printf("[UEE] expiry reconcile failed: %v", err)
+		}
+		if err := liveUEE.RetryFailed(now); err != nil {
+			log.Printf("[UEE] retry reconcile failed: %v", err)
+		}
+		if err := refreshLegacyBanView(now); err != nil {
+			log.Printf("[UEE] compatibility view refresh failed: %v", err)
+		} else {
+			changed = true
+		}
+		banMutex.Unlock()
+		if changed {
+			broadcastBans()
+		}
+		return
+	}
 	for ip, exp := range banExpirations {
-		if now.After(exp) {
+		if !now.Before(exp) {
 			unbanIP(ip)
 			removeBan(ip)
 			delete(banExpirations, ip)
+			changed = true
 			banMetaMu.Lock()
 			delete(banMeta, ip)
 			banMetaMu.Unlock()
 		}
 	}
 	banMutex.Unlock()
-	broadcastBans()
+	if changed {
+		broadcastBans()
+	}
 }
 
 func startScanCleanup(shutdown chan struct{}) {

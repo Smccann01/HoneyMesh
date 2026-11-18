@@ -12,7 +12,7 @@ func premiumFeaturesEnabled() bool {
 }
 
 func trustedNetworkSharingEnabled() bool {
-	return premiumFeaturesEnabled() && config.TrustedNetworkSharingEnabled
+	return config.TrustedNetworkSharingEnabled
 }
 
 func trustedMeshNetworkEnabled() bool {
@@ -40,10 +40,6 @@ func syncLicenseConfigState() {
 		config.LicenseTier = tier
 		changed = true
 	}
-	if !premiumFeaturesEnabled() && config.TrustedNetworkSharingEnabled {
-		config.TrustedNetworkSharingEnabled = false
-		changed = true
-	}
 	if !premiumFeaturesEnabled() && config.TrustedMeshNetworkEnabled {
 		config.TrustedMeshNetworkEnabled = false
 		changed = true
@@ -54,9 +50,6 @@ func syncLicenseConfigState() {
 }
 
 func setTrustedNetworkSharing(enabled bool) bool {
-	if !premiumFeaturesEnabled() {
-		enabled = false
-	}
 	if enabled && exchangeConfigured() {
 		config.Exchange.Enabled = true
 	}
@@ -112,13 +105,9 @@ func clearRemoteNetworkState() {
 
 func handleLicenseRuntimeStateChange() {
 	if !premiumFeaturesEnabled() {
-		if config.TrustedNetworkSharingEnabled {
-			log.Printf("[LICENSE] Pro inactive; disabling NetTools Cloud Sharing")
-		}
 		if config.TrustedMeshNetworkEnabled {
 			log.Printf("[LICENSE] Pro inactive; disabling Trusted Mesh Networks")
 		}
-		config.TrustedNetworkSharingEnabled = false
 		config.TrustedMeshNetworkEnabled = false
 	}
 	syncLicenseConfigState()

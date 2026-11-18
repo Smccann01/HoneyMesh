@@ -58,6 +58,13 @@ func startSecureDashboard(port string) (*http.Server, error) {
 	mux.HandleFunc("/api/events", apiEvents)
 	mux.HandleFunc("/api/bans", apiBans)
 	mux.HandleFunc("/api/bans/meta", apiBansMeta)
+	mux.HandleFunc("/api/enforcement/grants", apiEnforcementGrants)
+	mux.HandleFunc("/api/enforcement/decision", apiEnforcementDecision)
+	mux.HandleFunc("/api/enforcement/history", apiEnforcementHistory)
+	mux.HandleFunc("/api/enforcement/preview", apiEnforcementPreview)
+	mux.HandleFunc("/api/enforcement/contract", apiEnforcementContract)
+	mux.HandleFunc("/api/enforcement/operator-grants", apiOperatorGrants)
+	mux.HandleFunc("/api/enforcement/operator-grants/release", apiOperatorGrantRelease)
 	mux.HandleFunc("/api/mode", apiMode)
 	mux.HandleFunc("/api/health", apiHealth)
 	mux.HandleFunc("/api/traps", apiTraps)
@@ -70,6 +77,7 @@ func startSecureDashboard(port string) (*http.Server, error) {
 	mux.HandleFunc("/api/trust/set", apiTrustSet)
 	mux.HandleFunc("/api/allow", apiAllow)
 	mux.HandleFunc("/api/ban", apiBan)
+	mux.HandleFunc("/api/xdp/drop-totals", apiBanDropTotals)
 	mux.HandleFunc("/api/ban/extend", apiBanExtend)
 	mux.HandleFunc("/api/ban/release", apiBanRelease)
 	mux.HandleFunc("/api/trusted", apiTrusted)
@@ -678,11 +686,16 @@ func apiAllow(w http.ResponseWriter, r *http.Request) {
 	if req.TTLSeconds > 0 {
 		ttl = time.Duration(req.TTLSeconds) * time.Second
 	}
-	allowIP(req.IP, req.Reason, ttl, isLocalAuthoritative())
-	removeBan("\"" + req.IP + "\"")
-	banMetaMu.Lock()
-	delete(banMeta, req.IP)
-	banMetaMu.Unlock()
+	if err := allowIP(req.IP, req.Reason, ttl, isLocalAuthoritative()); err != nil {
+		http.Error(w, "allow failed: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if liveUEE == nil {
+		removeBan("\"" + req.IP + "\"")
+		banMetaMu.Lock()
+		delete(banMeta, req.IP)
+		banMetaMu.Unlock()
+	}
 	log.Printf("[ALLOW] ip=%s allow_request=ok", req.IP)
 	writeJSON(w, map[string]bool{"ok": true})
 }
@@ -702,8 +715,9 @@ func apiBan(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var req struct {
-		IP     string `json:"ip"`
-		Reason string `json:"reason"`
+		IP         string `json:"ip"`
+		Reason     string `json:"reason"`
+		TTLSeconds *int   `json:"ttl_seconds"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -719,12 +733,53 @@ func apiBan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	if Mode() == ModeTest {
+		http.Error(w, "manual enforcement is unavailable in TEST mode", http.StatusConflict)
+		return
+	}
+	if isWhitelisted(req.IP) {
+		http.Error(w, "source is allowlisted", http.StatusBadRequest)
+		return
+	}
+	duration, err := manualBanDuration(req.TTLSeconds)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	alreadyBanned := false
+	if liveUEE != nil {
+		grants, err := liveUEE.Grants(req.IP, time.Now())
+		if err != nil {
+			http.Error(w, "enforcement lookup failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		for _, grant := range grants {
+			if grant.Owner == localOwner("MANUAL") {
+				alreadyBanned = true
+				break
+			}
+		}
+	} else {
+		banMutex.Lock()
+		_, alreadyBanned = banExpirations[req.IP]
+		banMutex.Unlock()
+	}
+	if alreadyBanned {
+		http.Error(w, "source already has a ban; use extend or release", http.StatusConflict)
+		return
+	}
 	reason := req.Reason
 	if reason == "" {
 		reason = "manual block"
 	}
-	triggerBan(req.IP, config.BindIP, "manual", "tcp", "MANUAL", reason, 0, 2, "ui", getBanDuration())
-	writeJSON(w, map[string]bool{"ok": true})
+	if err := triggerBan(req.IP, config.BindIP, "manual", "tcp", "MANUAL", reason, 0, 2, "ui", duration); err != nil {
+		http.Error(w, "enforcement failed: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	banMutex.Lock()
+	expires := banExpirations[req.IP]
+	banMutex.Unlock()
+	writeJSON(w, map[string]interface{}{"ok": true, "expires": expires.Format(time.RFC3339Nano)})
 }
 
 func apiBanExtend(w http.ResponseWriter, r *http.Request) {
@@ -760,6 +815,18 @@ func apiBanExtend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	if Mode() == ModeTest {
+		http.Error(w, "manual enforcement is unavailable in TEST mode", http.StatusConflict)
+		return
+	}
+	if liveUEE != nil && req.Permanent {
+		http.Error(w, "permanent bans are unavailable in the bounded enforcement engine", http.StatusBadRequest)
+		return
+	}
+	if liveUEE != nil && req.TTLSeconds != 0 && (req.TTLSeconds < 30 || req.TTLSeconds > 86400) {
+		http.Error(w, "ttl_seconds must be between 30 and 86400", http.StatusBadRequest)
+		return
+	}
 	newExp := time.Now().Add(getBanDuration())
 	if req.Permanent {
 		newExp = permanentBanExpiry
@@ -769,12 +836,47 @@ func apiBanExtend(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	banMutex.Lock()
-	if cur, ok := banExpirations[req.IP]; ok && cur.After(newExp) {
+	if liveUEE != nil {
+		if Mode() == ModeTest {
+			banMutex.Unlock()
+			http.Error(w, "manual enforcement is unavailable in TEST mode", http.StatusConflict)
+			return
+		}
+		grants, err := liveUEE.Grants(req.IP, time.Now())
+		if err != nil {
+			banMutex.Unlock()
+			http.Error(w, "enforcement lookup failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		foundManual := false
+		for _, grant := range grants {
+			if grant.Owner == localOwner("MANUAL") {
+				foundManual = true
+				if grant.ExpiresAt.After(newExp) {
+					newExp = grant.ExpiresAt
+				}
+			}
+		}
+		if !foundManual {
+			banMutex.Unlock()
+			http.Error(w, "no manual ban to extend", http.StatusConflict)
+			return
+		}
+		decision, err := ueeLocalGrant(req.IP, "MANUAL", "operator extension", newExp)
+		if err != nil {
+			banMutex.Unlock()
+			http.Error(w, "enforcement failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		newExp = decision.ExpiresAt
+	} else if cur, ok := banExpirations[req.IP]; ok && cur.After(newExp) {
 		newExp = cur
 	}
 	banExpirations[req.IP] = newExp
 	banMutex.Unlock()
-	persistBan(req.IP, newExp)
+	if liveUEE == nil {
+		persistBan(req.IP, newExp)
+	}
 	broadcastBans()
 	writeJSON(w, map[string]interface{}{"ok": true, "expires": newExp.Format(time.RFC3339)})
 }
@@ -953,10 +1055,6 @@ func apiBanRelease(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if !premiumFeaturesEnabled() {
-		http.Error(w, "available in pro", http.StatusForbidden)
-		return
-	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var req struct {
 		IP string `json:"ip"`
@@ -973,6 +1071,21 @@ func apiBanRelease(w http.ResponseWriter, r *http.Request) {
 	req.IP = normalizeIPKey(req.IP)
 	if req.IP == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if liveUEE != nil {
+		banMutex.Lock()
+		err := ueeReleaseLocal(req.IP, "local-admin", time.Now())
+		if err == nil {
+			err = refreshLegacyBanView(time.Now())
+		}
+		banMutex.Unlock()
+		if err != nil {
+			http.Error(w, "release failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		broadcastBans()
+		writeJSON(w, map[string]bool{"ok": true})
 		return
 	}
 
@@ -1105,15 +1218,21 @@ func apiMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var next ModeType
 	switch m.Mode {
 	case "TEST":
-		SetMode(ModeTest)
-	case "ENFORCE", "LOCKDOWN":
-		if m.Mode == "ENFORCE" {
-			SetMode(ModeEnforce)
-		} else {
-			SetMode(ModeLockdown)
-		}
+		next = ModeTest
+	case "ENFORCE":
+		next = ModeEnforce
+	case "LOCKDOWN":
+		next = ModeLockdown
+	default:
+		http.Error(w, "invalid mode", http.StatusBadRequest)
+		return
+	}
+	if err := SetMode(next); err != nil {
+		http.Error(w, "mode reconciliation failed: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
 
 	broadcastMode()
@@ -1130,6 +1249,12 @@ func apiHealth(w http.ResponseWriter, r *http.Request) {
 	remoteBanMu.Lock()
 	meshBans := len(remoteBanCache)
 	remoteBanMu.Unlock()
+	activeLocalBans, activeMeshBans := localBans, meshBans
+	pendingBans := 0
+	if Mode() == ModeTest {
+		activeLocalBans, activeMeshBans = 0, 0
+		pendingBans = localBans
+	}
 
 	peerTotal := 0
 	peerOnline := 0
@@ -1184,14 +1309,15 @@ func apiHealth(w http.ResponseWriter, r *http.Request) {
 		"nettools_exchange_last_heartbeat":    exchangeLastHeartbeat,
 		"events":                              eventCount(),
 		"bans":                                localBans,
+		"pending_bans":                        pendingBans,
 		"uptime_s":                            int(time.Since(startTime).Seconds()),
 		"peer_total":                          peerTotal,
 		"peer_online":                         peerOnline,
 		"peer_iface_online":                   peerIfaceOnline,
 		"surface_local":                       surfaceLocal,
 		"surface_mesh":                        surfaceMesh,
-		"blocks_local":                        localBans,
-		"blocks_mesh":                         meshBans,
+		"blocks_local":                        activeLocalBans,
+		"blocks_mesh":                         activeMeshBans,
 		"threat_total":                        localThreats.Load(),
 		"threat_mesh":                         localThreats.Load() + meshThreats.Load(),
 		"mesh_intel_received":                 federationAccepted.Load(),

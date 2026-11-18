@@ -11,19 +11,20 @@ import (
 	"honeymesh/internal/license"
 )
 
-func TestTrustedNetworkSharingRequiresProOptIn(t *testing.T) {
+func TestTrustedNetworkSharingRequiresExplicitOptIn(t *testing.T) {
 	previousFile := configFile
 	configFile = t.TempDir() + "/honeymesh.json"
 	defer func() { configFile = previousFile }()
 	config = Config{}
 
 	license.SetStateForTesting(license.TierFree, true, time.Now().Add(time.Hour), 0)
-	if changed := setTrustedNetworkSharing(true); changed {
-		t.Fatal("free tier should not activate trusted network sharing")
-	}
 	if trustedNetworkSharingEnabled() {
-		t.Fatal("free tier must not participate in trusted network sharing")
+		t.Fatal("sharing should start disabled")
 	}
+	if changed := setTrustedNetworkSharing(true); !changed || !trustedNetworkSharingEnabled() {
+		t.Fatal("free tier explicit opt-in should activate sharing")
+	}
+	setTrustedNetworkSharing(false)
 
 	license.SetStateForTesting(license.TierPro, true, time.Now().Add(time.Hour), 0)
 	if trustedNetworkSharingEnabled() {
@@ -39,8 +40,8 @@ func TestTrustedNetworkSharingRequiresProOptIn(t *testing.T) {
 	if premiumFeaturesEnabled() {
 		t.Fatal("downgraded or invalid license should disable premium features")
 	}
-	if config.TrustedNetworkSharingEnabled {
-		t.Fatal("downgraded or invalid license should force trusted network sharing off")
+	if !config.TrustedNetworkSharingEnabled {
+		t.Fatal("license state should not override explicit sharing opt-in")
 	}
 }
 
@@ -92,8 +93,8 @@ func TestSecurityAndHealthAPIsReflectLicenseState(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &sec); err != nil {
 		t.Fatalf("decode security: %v", err)
 	}
-	if sec.TrustedNetworkSharingEnabled {
-		t.Fatal("Community mode must not persist trusted network sharing")
+	if !sec.TrustedNetworkSharingEnabled {
+		t.Fatal("Community mode should persist explicit sharing opt-in")
 	}
 
 	license.SetStateForTesting(license.TierPro, true, time.Now().Add(time.Hour), 0)
@@ -133,8 +134,8 @@ func TestSecurityAndHealthAPIsReflectLicenseState(t *testing.T) {
 	if health["license_label"] != "Community" {
 		t.Fatalf("expected Community after downgrade, got %#v", health["license_label"])
 	}
-	if health["trusted_network_sharing_enabled"] != false {
-		t.Fatal("downgraded license should force trusted network sharing off")
+	if health["trusted_network_sharing_enabled"] != true {
+		t.Fatal("license state should not disable explicit sharing opt-in")
 	}
 }
 

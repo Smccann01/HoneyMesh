@@ -106,6 +106,7 @@ type SecurityConfig struct {
 	StrictHeartbeatAddr      *bool             `json:"strict_heartbeat_addr"`
 	TrapBanHits              int               `json:"trap_ban_hits"`
 	TrapBanWindowS           int               `json:"trap_ban_window_s"`
+	AutomaticBanTTLSeconds   *int              `json:"automatic_ban_ttl_seconds,omitempty"`
 }
 
 type GeoPolicy struct {
@@ -263,8 +264,9 @@ var (
 	ja3Mu     sync.Mutex
 	logMutex  sync.Mutex
 
-	ModeMu     sync.RWMutex
-	GlobalMode ModeType = ModeTest
+	ModeMu           sync.RWMutex
+	modeTransitionMu sync.Mutex
+	GlobalMode       ModeType = ModeTest
 
 	droppedTelemetry atomic.Int64
 	droppedDB        atomic.Int64
@@ -324,8 +326,26 @@ func Mode() ModeType {
 	return GlobalMode
 }
 
-func SetMode(m ModeType) {
+func SetMode(m ModeType) error {
+	modeTransitionMu.Lock()
+	defer modeTransitionMu.Unlock()
+	banMutex.Lock()
+	defer banMutex.Unlock()
+	from := Mode()
+	var err error
+	if liveUEE != nil {
+		err = liveUEE.SetEnabled(m != ModeTest, time.Now())
+	} else {
+		err = reconcileLegacyBansForMode(from, m)
+	}
+	if err != nil {
+		return err
+	}
 	ModeMu.Lock()
 	GlobalMode = m
 	ModeMu.Unlock()
+	if liveUEE != nil {
+		return refreshLegacyBanView(time.Now())
+	}
+	return nil
 }

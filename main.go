@@ -4,8 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"flag"
 	"fmt"
 	"log"
@@ -26,7 +24,7 @@ import (
 	"honeymesh/internal/mesh"
 )
 
-const Version = "v2.3.6-rc3-Iron-Hive"
+const Version = "v2.3.6-rc4-corefirewall4"
 
 func printStartupBanner() {
 	fmt.Println("\x1b[38;5;208m" +
@@ -225,6 +223,15 @@ func main() {
 	log.Println("[BOOT]⬡ Loading bans from DB")
 	loadBansFromDB()
 	log.Println("[BOOT]⬡ Ban load complete")
+	if err := startUEE(); err != nil {
+		log.Fatalf("[BOOT] Unified enforcement initialization failed: %v", err)
+	}
+	banMutex.Lock()
+	if err := refreshLegacyBanView(time.Now()); err != nil {
+		banMutex.Unlock()
+		log.Fatalf("[BOOT] Unified enforcement view failed: %v", err)
+	}
+	banMutex.Unlock()
 	log.Println("[BOOT]⬡ Loading trust store")
 	initTrustStore()
 	log.Println("[BOOT]⬡ Trust store ready")
@@ -253,11 +260,11 @@ func main() {
 	// 8. ADMIN TOKEN + BIND IP FALLBACK
 	// ─────────────────────────────────────────────
 	if config.AdminToken == "" {
-		b := make([]byte, 16)
-		if _, err := rand.Read(b); err != nil {
+		token, err := generateAdminToken()
+		if err != nil {
 			log.Fatalf("[BOOT]⬡ Failed to generate admin token: %v", err)
 		}
-		config.AdminToken = hex.EncodeToString(b)
+		config.AdminToken = token
 		if !saveConfig() {
 			log.Fatal("[BOOT]⬡ Could not save generated admin token")
 		}
@@ -315,13 +322,9 @@ func main() {
 	// ─────────────────────────────────────────────
 	// 10. RESTORE STATE + ATTACH INTERFACES
 	// ─────────────────────────────────────────────
-	if premiumFeaturesEnabled() {
-		banMutex.Lock()
-		for ip := range banExpirations {
-			applyRemoteBanKernelOnly(ip)
-		}
-		banMutex.Unlock()
-	}
+	// Startup defaults to TEST. Stored local bans remain pending until an
+	// operator enters ENFORCE; the mode transition reconciles them regardless
+	// of license tier. Exchange participation has its own Pro gate.
 
 	if len(config.Ifaces) > 0 {
 		log.Printf("[BOOT] Attaching interfaces (%d)...", len(config.Ifaces))
