@@ -116,8 +116,18 @@ func TestOperatorGrantAPIIsScopedAcrossAddressFamilies(t *testing.T) {
 				t.Fatalf("other-owner release status=%d", got.Code)
 			}
 			license.SetStateForTesting(license.TierFree, false, time.Time{}, 0)
-			if got := operatorAPIRequest(apiOperatorGrants, "/api/enforcement/operator-grants", body, config.AdminToken, ""); got.Code != http.StatusForbidden {
-				t.Fatalf("unlicensed create status=%d", got.Code)
+			withoutLicense := operatorAPIRequest(apiOperatorGrants, "/api/enforcement/operator-grants", body, config.AdminToken, "")
+			if withoutLicense.Code != http.StatusOK {
+				t.Fatalf("community create status=%d", withoutLicense.Code)
+			}
+			var communityResult struct {
+				GrantID string `json:"grant_id"`
+			}
+			if err := json.Unmarshal(withoutLicense.Body.Bytes(), &communityResult); err != nil || communityResult.GrantID == "" || communityResult.GrantID == result.GrantID {
+				t.Fatalf("community grant result=%+v err=%v", communityResult, err)
+			}
+			if got := operatorAPIRequest(apiOperatorGrantRelease, "/api/enforcement/operator-grants/release", `{"ip":"`+ip+`","grant_id":"`+communityResult.GrantID+`"}`, config.AdminToken, ""); got.Code != http.StatusOK {
+				t.Fatalf("community grant release status=%d", got.Code)
 			}
 			released := operatorAPIRequest(apiOperatorGrantRelease, "/api/enforcement/operator-grants/release", `{"ip":"`+ip+`","grant_id":"`+result.GrantID+`"}`, config.AdminToken, "")
 			if released.Code != http.StatusOK || !kernel.active[ip] {
@@ -167,8 +177,8 @@ func TestOperatorContractAndProtectedSource(t *testing.T) {
 	}
 	license.SetStateForTesting(license.TierFree, false, time.Time{}, 0)
 	contract = operatorAPIRequest(apiEnforcementContract, "/api/enforcement/contract", "", config.AdminToken, "")
-	if contract.Code != http.StatusOK || !strings.Contains(contract.Body.String(), `"operator_grants":false`) {
-		t.Fatalf("unlicensed contract status=%d body=%s", contract.Code, contract.Body.String())
+	if contract.Code != http.StatusOK || !strings.Contains(contract.Body.String(), `"operator_grants":true`) {
+		t.Fatalf("community contract status=%d body=%s", contract.Code, contract.Body.String())
 	}
 	if _, valid := operatorSource("8.8.8.8"); valid {
 		t.Fatal("dashboard bind source must be protected")

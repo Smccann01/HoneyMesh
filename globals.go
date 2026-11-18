@@ -2,7 +2,6 @@ package main
 
 import (
 	"database/sql"
-	"errors"
 	"io"
 	"net"
 	"sync"
@@ -330,9 +329,6 @@ func Mode() ModeType {
 func SetMode(m ModeType) error {
 	modeTransitionMu.Lock()
 	defer modeTransitionMu.Unlock()
-	if m != ModeTest && !premiumFeaturesEnabled() {
-		return errors.New("paid host license required for ENFORCE or LOCKDOWN")
-	}
 	banMutex.Lock()
 	defer banMutex.Unlock()
 	from := Mode()

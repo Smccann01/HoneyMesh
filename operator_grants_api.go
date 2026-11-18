@@ -114,7 +114,7 @@ func apiEnforcementContract(w http.ResponseWriter, r *http.Request) {
 		"mode":             Mode().String(),
 		"uee_ready":        liveUEE != nil,
 		"xdp_attached":     hasAttachedIface(),
-		"operator_grants":  premiumFeaturesEnabled(),
+		"operator_grants":  true,
 		"scoped_release":   true,
 		"min_ttl_seconds":  30,
 		"max_ttl_seconds":  86400,
@@ -133,10 +133,6 @@ func apiOperatorGrants(w http.ResponseWriter, r *http.Request) {
 	}
 	if !isOriginAllowed(r) {
 		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	if !premiumFeaturesEnabled() {
-		http.Error(w, "paid host license required", http.StatusForbidden)
 		return
 	}
 	if liveUEE == nil {

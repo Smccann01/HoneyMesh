@@ -14,7 +14,7 @@ func testPaidHostLicense(t *testing.T) {
 	t.Cleanup(func() { license.SetStateForTesting(tier, valid, expiry, nodes) })
 }
 
-func TestFreeHostCannotEnterEnforcement(t *testing.T) {
+func TestCommunityHostEnforcementRequiresExplicitMode(t *testing.T) {
 	tier, valid, expiry, nodes := license.Tier(), license.Valid(), license.ExpiresAt(), license.MaxNodes()
 	previousMode := Mode()
 	license.SetStateForTesting(license.TierFree, true, time.Now().Add(time.Hour), 0)
@@ -27,20 +27,21 @@ func TestFreeHostCannotEnterEnforcement(t *testing.T) {
 	ModeMu.Lock()
 	GlobalMode = ModeTest
 	ModeMu.Unlock()
-	for _, mode := range []ModeType{ModeEnforce, ModeLockdown} {
-		if err := SetMode(mode); err == nil || Mode() != ModeTest {
-			t.Fatalf("free host entered %s: mode=%s err=%v", mode, Mode(), err)
-		}
-	}
-	ModeMu.Lock()
-	GlobalMode = ModeEnforce // A stale persisted mode must not authorize a new decision.
-	ModeMu.Unlock()
 	if shouldEnforce("8.8.8.8", 443) {
-		t.Fatal("free host allowed enforcement decision")
+		t.Fatal("TEST mode must not enforce")
+	}
+	if err := SetMode(ModeEnforce); err != nil || !shouldEnforce("8.8.8.8", 443) {
+		t.Fatalf("explicit ENFORCE transition failed: mode=%s err=%v", Mode(), err)
+	}
+	if err := SetMode(ModeTest); err != nil || shouldEnforce("8.8.8.8", 443) {
+		t.Fatalf("return to TEST failed: mode=%s err=%v", Mode(), err)
+	}
+	if err := SetMode(ModeLockdown); err != nil || Mode() != ModeLockdown {
+		t.Fatalf("explicit LOCKDOWN transition failed: mode=%s err=%v", Mode(), err)
 	}
 }
 
-func TestEntitlementLossReturnsHostToTest(t *testing.T) {
+func TestEntitlementLossDoesNotDisableLocalMode(t *testing.T) {
 	testPaidHostLicense(t)
 	previousMode := Mode()
 	t.Cleanup(func() {
@@ -53,7 +54,7 @@ func TestEntitlementLossReturnsHostToTest(t *testing.T) {
 	}
 	license.SetStateForTesting(license.TierFree, true, time.Now().Add(time.Hour), 0)
 	cleanupBans()
-	if Mode() != ModeTest {
-		t.Fatalf("entitlement loss left host in %s", Mode())
+	if Mode() != ModeEnforce {
+		t.Fatalf("legacy entitlement changed local mode to %s", Mode())
 	}
 }

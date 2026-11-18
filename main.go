@@ -4,8 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"flag"
 	"fmt"
 	"log"
@@ -262,11 +260,11 @@ func main() {
 	// 8. ADMIN TOKEN + BIND IP FALLBACK
 	// ─────────────────────────────────────────────
 	if config.AdminToken == "" {
-		b := make([]byte, 16)
-		if _, err := rand.Read(b); err != nil {
+		token, err := generateAdminToken()
+		if err != nil {
 			log.Fatalf("[BOOT]⬡ Failed to generate admin token: %v", err)
 		}
-		config.AdminToken = hex.EncodeToString(b)
+		config.AdminToken = token
 		if !saveConfig() {
 			log.Fatal("[BOOT]⬡ Could not save generated admin token")
 		}
